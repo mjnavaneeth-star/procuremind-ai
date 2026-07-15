@@ -57,9 +57,17 @@ import {
   CloudLightning,
   BookCheck,
   Loader2,
+  type LucideIcon,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { readStoredContractFile, type StoredContractFile } from "@/lib/lex-contract-store"
+import { GeminiService } from "@/services/GeminiService"
+import type {
+  ContractAnalysisReport,
+  ContractInfoIconKey,
+  RecommendationIconKey,
+  ClauseIconKey,
+} from "@/types/contract-analysis"
 
 const PROCESSING_STEPS = [
   "Analyzing Contract...",
@@ -68,7 +76,36 @@ const PROCESSING_STEPS = [
   "Generating Summary...",
 ]
 
-const RISK_SCORE = 58
+// Icon lookups: the analysis report (mock today, Gemini tomorrow) returns
+// plain string icon keys so the data contract stays JSON-serializable. The
+// UI maps those keys to concrete icon components here.
+const CONTRACT_INFO_ICONS: Record<ContractInfoIconKey, LucideIcon> = {
+  supplier: Building2,
+  contractValue: DollarSign,
+  startDate: CalendarDays,
+  endDate: CalendarCheck,
+  autoRenewal: RefreshCcw,
+  paymentTerms: CreditCard,
+  currency: Coins,
+  category: Tag,
+}
+
+const RECOMMENDATION_ICONS: Record<RecommendationIconKey, LucideIcon> = {
+  paymentTerms: Wallet,
+  slaPenalties: ShieldAlert,
+  renewalRisk: Clock3,
+  esgObligations: Leaf,
+  terminationProtection: Handshake,
+}
+
+const CLAUSE_ICONS: Record<ClauseIconKey, LucideIcon> = {
+  payment: Wallet,
+  termination: Gavel,
+  liability: ShieldAlert,
+  confidentiality: Lock,
+  forceMajeure: CloudLightning,
+  compliance: BookCheck,
+}
 
 function getRiskProfile(score: number) {
   if (score < 40) {
@@ -98,139 +135,11 @@ function getRiskProfile(score: number) {
   }
 }
 
-const KEY_INFO = [
-  { icon: Building2, label: "Supplier Name", value: "TechCorp Solutions Inc." },
-  { icon: DollarSign, label: "Contract Value", value: "$4,200,000 / year" },
-  { icon: CalendarDays, label: "Start Date", value: "Jan 15, 2023" },
-  { icon: CalendarCheck, label: "End Date", value: "Jan 14, 2026" },
-  { icon: RefreshCcw, label: "Auto Renewal", value: "Enabled (12-month terms)" },
-  { icon: CreditCard, label: "Payment Terms", value: "Net 45 days" },
-  { icon: Coins, label: "Currency", value: "USD" },
-  { icon: Tag, label: "Category", value: "IT Hardware & Infrastructure" },
-]
-
-const COMMERCIAL_RISKS: {
-  risk: string
-  severity: "High" | "Medium" | "Low"
-  clause: string
-  recommendation: string
-}[] = [
-  {
-    risk: "Uncapped liability",
-    severity: "High",
-    clause: "Section 9.3 — Limitation of Liability",
-    recommendation: "Negotiate a liability cap tied to 12 months of contract value.",
-  },
-  {
-    risk: "No price protection",
-    severity: "Medium",
-    clause: "Section 4.1 — Pricing & Adjustments",
-    recommendation: "Add a CPI-indexed pricing ceiling ahead of the next renewal.",
-  },
-  {
-    risk: "Narrow renewal opt-out window",
-    severity: "Medium",
-    clause: "Section 12.2 — Term & Renewal",
-    recommendation: "Extend the opt-out notice window from 60 to 90 days.",
-  },
-  {
-    risk: "Single-source dependency",
-    severity: "Low",
-    clause: "Exhibit B — Scope of Supply",
-    recommendation: "Qualify a secondary supplier for critical hardware components.",
-  },
-  {
-    risk: "Missing SLA penalty clause",
-    severity: "Medium",
-    clause: "Section 6.4 — Service Levels",
-    recommendation: "Introduce service credits for SLA breaches exceeding 99.5% uptime target.",
-  },
-]
-
 const SEVERITY_BADGE: Record<string, string> = {
   High: "bg-destructive text-destructive-foreground",
   Medium: "bg-amber-500 text-white",
   Low: "bg-muted text-muted-foreground",
 }
-
-const RECOMMENDATIONS = [
-  {
-    icon: Wallet,
-    title: "Renegotiate payment terms",
-    detail: "Shift from Net 45 to Net 30 to improve working capital, or secure a 2% early-payment discount.",
-  },
-  {
-    icon: ShieldAlert,
-    title: "Clarify SLA penalties",
-    detail: "Define explicit service credits tied to uptime and response-time thresholds.",
-  },
-  {
-    icon: Clock3,
-    title: "Reduce renewal risk",
-    detail: "Extend the auto-renewal opt-out window to 90 days and set an internal alert 120 days out.",
-  },
-  {
-    icon: Leaf,
-    title: "Strengthen ESG obligations",
-    detail: "Request an updated labor practice attestation and annual carbon disclosure commitment.",
-  },
-  {
-    icon: Handshake,
-    title: "Improve termination protection",
-    detail: "Add a mutual termination clause for change-of-control events and cap early termination fees.",
-  },
-]
-
-const CLAUSES = [
-  {
-    key: "payment",
-    icon: Wallet,
-    title: "Payment Terms",
-    summary:
-      "Net 45-day payment cycle with monthly invoicing. A 1.5% monthly penalty applies to late payments, while a 2% discount is available for payment within 10 days. No CPI-indexed pricing protection was identified for the remaining contract term.",
-  },
-  {
-    key: "termination",
-    icon: Gavel,
-    title: "Termination",
-    summary:
-      "Either party may terminate for convenience with 90 days' written notice. Termination for cause requires a 30-day cure period. Early termination triggers a fee equal to the remaining 6 months of contract value — no exception carved out for change-of-control events.",
-  },
-  {
-    key: "liability",
-    icon: ShieldAlert,
-    title: "Liability",
-    summary:
-      "Liability for direct damages is capped at 12 months of fees paid, but indirect and consequential damages remain uncapped under Section 9.3. This is the single highest-priority item for renegotiation identified in this contract.",
-  },
-  {
-    key: "confidentiality",
-    icon: Lock,
-    title: "Confidentiality",
-    summary:
-      "Standard mutual NDA terms apply, surviving 3 years past termination. Data handling provisions reference SOC 2 Type II controls but do not specify breach notification timelines — recommend adding a 72-hour notification requirement.",
-  },
-  {
-    key: "force-majeure",
-    icon: CloudLightning,
-    title: "Force Majeure",
-    summary:
-      "Broad force majeure language covers natural disasters, labor disputes, and supply chain disruptions. No carve-out exists for prolonged events exceeding 90 days, which could leave the organization without a clear off-ramp during extended disruptions.",
-  },
-  {
-    key: "compliance",
-    icon: BookCheck,
-    title: "Compliance",
-    summary:
-      "Supplier attests to compliance with export control regulations and anti-bribery statutes. Code of conduct was last signed in 2023 and is due for renewal. Labor practice attestation is not currently on file.",
-  },
-]
-
-const ESG_SCORES = [
-  { subject: "Environmental", score: 74, fullMark: 100 },
-  { subject: "Social", score: 61, fullMark: 100 },
-  { subject: "Governance", score: 83, fullMark: 100 },
-]
 
 function ScoreRing({ score }: { score: number }) {
   const profile = getRiskProfile(score)
@@ -337,6 +246,7 @@ function AnalyzingScreen({ fileName }: { fileName: string }) {
 export default function ContractReport() {
   const [file, setFile] = React.useState<StoredContractFile | null | undefined>(undefined)
   const [ready, setReady] = React.useState(false)
+  const [report, setReport] = React.useState<ContractAnalysisReport | null>(null)
 
   React.useEffect(() => {
     setFile(readStoredContractFile())
@@ -344,8 +254,23 @@ export default function ContractReport() {
 
   React.useEffect(() => {
     if (!file) return
-    const timer = setTimeout(() => setReady(true), 5000)
-    return () => clearTimeout(timer)
+    let cancelled = false
+
+    // Simulated analysis delay (matches the staged loading UI below). Once
+    // it elapses, request the structured report from GeminiService — today
+    // this resolves instantly with mock data; tomorrow it will call Gemini.
+    const timer = setTimeout(async () => {
+      const result = await GeminiService.analyzeContract(file.name)
+      if (!cancelled) {
+        setReport(result)
+        setReady(true)
+      }
+    }, 5000)
+
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
   }, [file])
 
   if (file === undefined) {
@@ -376,11 +301,11 @@ export default function ContractReport() {
     )
   }
 
-  if (!ready) {
+  if (!ready || !report) {
     return <AnalyzingScreen fileName={file.name} />
   }
 
-  const riskProfile = getRiskProfile(RISK_SCORE)
+  const riskProfile = getRiskProfile(report.riskScore.score)
 
   return (
     <div className="max-w-6xl mx-auto space-y-8 pb-16 animate-in fade-in slide-in-from-bottom-3 duration-700">
@@ -423,17 +348,7 @@ export default function ContractReport() {
             <CardTitle className="text-base font-semibold">Executive Summary</CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="text-sm leading-relaxed text-foreground/90">
-              This Master Service Agreement between the buying organization and{" "}
-              <span className="font-medium text-foreground">TechCorp Solutions Inc.</span> covers
-              enterprise IT hardware procurement valued at approximately{" "}
-              <span className="font-medium text-foreground">$4.2M annually</span>. The contract runs a
-              3-year term with Net 45 payment terms and auto-renews annually. Lex flagged an{" "}
-              <span className="font-medium text-foreground">uncapped liability clause</span> and a{" "}
-              <span className="font-medium text-foreground">narrow renewal opt-out window</span> as the
-              most material commercial risks. Overall risk exposure is moderate — 5 clauses were
-              identified for renegotiation ahead of the January 2026 renewal.
-            </p>
+            <p className="text-sm leading-relaxed text-foreground/90">{report.executiveSummary.summary}</p>
           </CardContent>
         </Card>
 
@@ -442,7 +357,7 @@ export default function ContractReport() {
             <CardTitle className="text-base font-semibold">Overall Risk Score</CardTitle>
           </CardHeader>
           <CardContent className="flex-1 flex flex-col items-center justify-center gap-3">
-            <ScoreRing score={RISK_SCORE} />
+            <ScoreRing score={report.riskScore.score} />
             <Badge className={cn("text-xs font-bold px-3 py-1", riskProfile.badgeClass)}>
               {riskProfile.label}
             </Badge>
@@ -454,19 +369,22 @@ export default function ContractReport() {
       <div>
         <h2 className="text-base font-semibold mb-4">Key Contract Information</h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {KEY_INFO.map((item) => (
-            <Card key={item.label} className="shadow-sm hover:border-primary/30 transition-colors">
-              <CardContent className="p-4 flex items-start gap-3">
-                <div className="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
-                  <item.icon className="w-4 h-4 text-primary" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xs text-muted-foreground font-medium mb-0.5">{item.label}</p>
-                  <p className="text-sm font-semibold text-foreground truncate">{item.value}</p>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+          {report.contractInformation.items.map((item) => {
+            const Icon = CONTRACT_INFO_ICONS[item.iconKey]
+            return (
+              <Card key={item.label} className="shadow-sm hover:border-primary/30 transition-colors">
+                <CardContent className="p-4 flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
+                    <Icon className="w-4 h-4 text-primary" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs text-muted-foreground font-medium mb-0.5">{item.label}</p>
+                    <p className="text-sm font-semibold text-foreground truncate">{item.value}</p>
+                  </div>
+                </CardContent>
+              </Card>
+            )
+          })}
         </div>
       </div>
 
@@ -487,7 +405,7 @@ export default function ContractReport() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {COMMERCIAL_RISKS.map((row) => (
+              {report.commercialRisks.map((row) => (
                 <TableRow key={row.risk}>
                   <TableCell className="font-medium text-foreground">{row.risk}</TableCell>
                   <TableCell>
@@ -511,17 +429,20 @@ export default function ContractReport() {
           AI Recommendations
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-          {RECOMMENDATIONS.map((rec) => (
-            <Card key={rec.title} className="shadow-sm hover:border-primary/30 hover:shadow-md transition-all">
-              <CardContent className="p-5 space-y-3">
-                <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
-                  <rec.icon className="w-5 h-5 text-primary" />
-                </div>
-                <p className="text-sm font-semibold text-foreground leading-snug">{rec.title}</p>
-                <p className="text-xs text-muted-foreground leading-relaxed">{rec.detail}</p>
-              </CardContent>
-            </Card>
-          ))}
+          {report.aiRecommendations.map((rec) => {
+            const Icon = RECOMMENDATION_ICONS[rec.iconKey]
+            return (
+              <Card key={rec.title} className="shadow-sm hover:border-primary/30 hover:shadow-md transition-all">
+                <CardContent className="p-5 space-y-3">
+                  <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
+                    <Icon className="w-5 h-5 text-primary" />
+                  </div>
+                  <p className="text-sm font-semibold text-foreground leading-snug">{rec.title}</p>
+                  <p className="text-xs text-muted-foreground leading-relaxed">{rec.detail}</p>
+                </CardContent>
+              </Card>
+            )
+          })}
         </div>
       </div>
 
@@ -536,19 +457,22 @@ export default function ContractReport() {
         </CardHeader>
         <CardContent>
           <Accordion type="single" collapsible className="w-full">
-            {CLAUSES.map((clause) => (
-              <AccordionItem key={clause.key} value={clause.key}>
-                <AccordionTrigger>
-                  <span className="flex items-center gap-2.5">
-                    <clause.icon className="w-4 h-4 text-primary" />
-                    {clause.title}
-                  </span>
-                </AccordionTrigger>
-                <AccordionContent>
-                  <p className="text-sm text-muted-foreground leading-relaxed pl-6.5">{clause.summary}</p>
-                </AccordionContent>
-              </AccordionItem>
-            ))}
+            {report.clauseAnalysis.map((clause) => {
+              const Icon = CLAUSE_ICONS[clause.iconKey]
+              return (
+                <AccordionItem key={clause.key} value={clause.key}>
+                  <AccordionTrigger>
+                    <span className="flex items-center gap-2.5">
+                      <Icon className="w-4 h-4 text-primary" />
+                      {clause.title}
+                    </span>
+                  </AccordionTrigger>
+                  <AccordionContent>
+                    <p className="text-sm text-muted-foreground leading-relaxed pl-6.5">{clause.summary}</p>
+                  </AccordionContent>
+                </AccordionItem>
+              )
+            })}
           </Accordion>
         </CardContent>
       </Card>
@@ -564,7 +488,7 @@ export default function ContractReport() {
         <CardContent>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-center">
             <div className="space-y-4">
-              {ESG_SCORES.map((item) => (
+              {report.esgAssessment.categories.map((item) => (
                 <div key={item.subject} className="space-y-1.5">
                   <div className="flex items-center justify-between text-sm">
                     <span className="font-medium text-muted-foreground">{item.subject}</span>
@@ -579,13 +503,12 @@ export default function ContractReport() {
                 </div>
               ))}
               <p className="text-sm text-muted-foreground leading-relaxed pt-2">
-                Governance practices lead the ESG profile, while social scoring is dragged down by a
-                missing labor practice attestation on file for this supplier.
+                {report.esgAssessment.narrative}
               </p>
             </div>
             <div className="h-[260px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <RadarChart data={ESG_SCORES} outerRadius="75%">
+                <RadarChart data={report.esgAssessment.categories} outerRadius="75%">
                   <PolarGrid stroke="hsl(var(--border))" />
                   <PolarAngleAxis
                     dataKey="subject"
