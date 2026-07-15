@@ -1,0 +1,143 @@
+Excellent.
+
+Now improve the Contract Intelligence (Lex) module.
+
+Do NOT modify the dashboard, sidebar, navigation, or upload section.
+
+After a user uploads a contract and clicks "Analyze Contract", navigate to a premium AI Analysis Report page.
+
+Design this report as if it were used by Fortune 500 procurement executives.
+
+The report should contain:
+
+------------------------------------------------
+
+1. Executive Summary
+
+A concise AI-generated summary card.
+
+------------------------------------------------
+
+2. Overall Risk Score
+
+Display a large score from 0-100.
+
+Use colors:
+
+Green = Low Risk
+
+Amber = Medium Risk
+
+Red = High Risk
+
+------------------------------------------------
+
+3. Key Contract Information
+
+Create professional cards showing:
+
+Supplier Name
+
+Contract Value
+
+Contract Start Date
+
+Contract End Date
+
+Auto Renewal
+
+Payment Terms
+
+Currency
+
+Category
+
+------------------------------------------------
+
+4. Commercial Risk Analysis
+
+Display a table with:
+
+Risk
+
+Severity
+
+Clause
+
+Recommendation
+
+Use colored badges.
+
+------------------------------------------------
+
+5. AI Recommendations
+
+Show 5 recommendation cards with icons.
+
+Example:
+
+Renegotiate payment terms
+
+Clarify SLA penalties
+
+Reduce renewal risk
+
+Strengthen ESG obligations
+
+Improve termination protection
+
+------------------------------------------------
+
+6. Clause Analysis
+
+Create expandable sections:
+
+Payment Terms
+
+Termination
+
+Liability
+
+Confidentiality
+
+Force Majeure
+
+Compliance
+
+Each section should have an AI summary.
+
+------------------------------------------------
+
+7. ESG Assessment
+
+Display:
+
+Environmental
+
+Social
+
+Governance
+
+Each scored out of 100.
+
+Include a radar chart placeholder.
+
+------------------------------------------------
+
+8. Download Report
+
+Buttons:
+
+Download PDF
+
+Export Excel
+
+Share Report
+
+------------------------------------------------
+
+Use realistic sample procurement data.
+
+Do NOT connect Gemini yet.
+
+Focus entirely on making this the most impressive procurement AI report possible.
