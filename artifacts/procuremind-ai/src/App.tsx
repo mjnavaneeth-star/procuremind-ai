@@ -6,6 +6,7 @@ import { ThemeProvider } from 'next-themes';
 import NotFound from '@/pages/not-found';
 import { Layout } from '@/components/layout';
 import Dashboard from '@/pages/dashboard';
+import ContractIntelligence from '@/pages/contracts';
 
 const queryClient = new QueryClient();
 
@@ -31,7 +32,7 @@ function Router() {
     <Layout>
       <Switch>
         <Route path="/" component={Dashboard} />
-        <Route path="/contracts" component={() => <Placeholder title="Contract Intelligence (Lex)" />} />
+        <Route path="/contracts" component={ContractIntelligence} />
         <Route path="/sourcing" component={() => <Placeholder title="Strategic Sourcing (Atlas)" />} />
         <Route path="/spend" component={() => <Placeholder title="Spend Intelligence (Pulse)" />} />
         <Route path="/copilot" component={() => <Placeholder title="Procurement Copilot (Nova)" />} />
