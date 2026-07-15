@@ -1,0 +1,27 @@
+kind = "web"
+previewPath = "/"
+title = "ProcureMind AI"
+version = "1.0.0"
+id = "artifacts/procuremind-ai"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 23816
+
+[services.development]
+run = "pnpm --filter @workspace/procuremind-ai run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/procuremind-ai", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/procuremind-ai/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "23816"
+BASE_PATH = "/"
