@@ -68,6 +68,7 @@ import type {
   ContractInfoIconKey,
   RecommendationIconKey,
   ClauseIconKey,
+  RiskCategoryScore,
 } from "@/types/contract-analysis"
 
 const PROCESSING_STEPS = [
@@ -109,7 +110,16 @@ const CLAUSE_ICONS: Record<ClauseIconKey, LucideIcon> = {
 }
 
 function getRiskProfile(score: number) {
-  if (score < 40) {
+  if (score <= 20) {
+    return {
+      label: "Very Low Risk",
+      textClass: "text-emerald-600 dark:text-emerald-400",
+      ringClass: "stroke-emerald-500",
+      badgeClass: "bg-emerald-500 text-white",
+      trackTint: "text-emerald-500/10",
+    }
+  }
+  if (score <= 40) {
     return {
       label: "Low Risk",
       textClass: "text-primary",
@@ -118,7 +128,7 @@ function getRiskProfile(score: number) {
       trackTint: "text-primary/10",
     }
   }
-  if (score < 70) {
+  if (score <= 60) {
     return {
       label: "Medium Risk",
       textClass: "text-amber-500",
@@ -127,13 +137,101 @@ function getRiskProfile(score: number) {
       trackTint: "text-amber-500/10",
     }
   }
+  if (score <= 80) {
+    return {
+      label: "High Risk",
+      textClass: "text-orange-600 dark:text-orange-400",
+      ringClass: "stroke-orange-500",
+      badgeClass: "bg-orange-500 text-white",
+      trackTint: "text-orange-500/10",
+    }
+  }
   return {
-    label: "High Risk",
+    label: "Critical Risk",
     textClass: "text-destructive",
     ringClass: "stroke-destructive",
     badgeClass: "bg-destructive text-destructive-foreground",
     trackTint: "text-destructive/10",
   }
+}
+
+function getCategoryBarProfile(score: number) {
+  if (score <= 20) return { bar: "bg-emerald-500", text: "text-emerald-600 dark:text-emerald-400" }
+  if (score <= 40) return { bar: "bg-primary", text: "text-primary" }
+  if (score <= 60) return { bar: "bg-amber-500", text: "text-amber-600 dark:text-amber-400" }
+  if (score <= 80) return { bar: "bg-orange-500", text: "text-orange-600 dark:text-orange-400" }
+  return { bar: "bg-destructive", text: "text-destructive" }
+}
+
+function RiskBreakdownCard({
+  breakdown,
+  confidence,
+}: {
+  breakdown: RiskCategoryScore[]
+  confidence: string
+}) {
+  const confidenceColor =
+    confidence === "High"
+      ? "border-emerald-500 text-emerald-600 dark:text-emerald-400"
+      : confidence === "Medium"
+        ? "border-amber-500 text-amber-600 dark:text-amber-400"
+        : "border-destructive text-destructive"
+
+  return (
+    <Card className="shadow-sm">
+      <CardHeader className="flex flex-row items-start justify-between pb-4">
+        <div>
+          <CardTitle className="text-base font-semibold">Risk Breakdown</CardTitle>
+          <CardDescription className="mt-0.5">
+            Weighted score across 6 procurement risk categories
+          </CardDescription>
+        </div>
+        <div className="flex items-center gap-2 shrink-0 pt-0.5">
+          <span className="text-xs text-muted-foreground font-medium">Confidence</span>
+          <Badge variant="outline" className={cn("text-xs font-bold", confidenceColor)}>
+            {confidence}
+          </Badge>
+        </div>
+      </CardHeader>
+      <CardContent>
+        <div className="space-y-5">
+          {breakdown.map((item) => {
+            const profile = getCategoryBarProfile(item.score)
+            const weightedContribution = Math.round((item.score * item.weight) / 100)
+            return (
+              <div key={item.category} className="space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-sm font-semibold text-foreground truncate">
+                      {item.category}
+                    </span>
+                    <span className="shrink-0 text-[10px] font-bold text-muted-foreground bg-muted rounded px-1.5 py-0.5 leading-none">
+                      {item.weight}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                      contributes {weightedContribution}
+                    </span>
+                    <span className={cn("text-sm font-bold tabular-nums w-7 text-right", profile.text)}>
+                      {item.score}
+                    </span>
+                  </div>
+                </div>
+                <div className="h-2 rounded-full bg-muted overflow-hidden">
+                  <div
+                    className={cn("h-full rounded-full transition-all duration-700 ease-out", profile.bar)}
+                    style={{ width: `${item.score}%` }}
+                  />
+                </div>
+                <p className="text-xs text-muted-foreground leading-relaxed">{item.rationale}</p>
+              </div>
+            )
+          })}
+        </div>
+      </CardContent>
+    </Card>
+  )
 }
 
 const SEVERITY_BADGE: Record<string, string> = {
@@ -393,9 +491,34 @@ export default function ContractReport() {
             <Badge className={cn("text-xs font-bold px-3 py-1", riskProfile.badgeClass)}>
               {riskProfile.label}
             </Badge>
+            {report.riskScore.confidence && (
+              <p className="text-xs text-muted-foreground">
+                Confidence:{" "}
+                <span
+                  className={cn(
+                    "font-semibold",
+                    report.riskScore.confidence === "High"
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : report.riskScore.confidence === "Medium"
+                        ? "text-amber-600 dark:text-amber-400"
+                        : "text-destructive"
+                  )}
+                >
+                  {report.riskScore.confidence}
+                </span>
+              </p>
+            )}
           </CardContent>
         </Card>
       </div>
+
+      {/* Risk Breakdown */}
+      {report.riskScore.breakdown?.length > 0 && (
+        <RiskBreakdownCard
+          breakdown={report.riskScore.breakdown}
+          confidence={report.riskScore.confidence ?? "Medium"}
+        />
+      )}
 
       {/* Key Contract Information */}
       <div>

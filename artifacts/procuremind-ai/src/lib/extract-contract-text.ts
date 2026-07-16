@@ -97,10 +97,11 @@ async function extractFromPDF(file: File): Promise<ExtractionResult> {
     const page = await pdf.getPage(pageNum)
     const content = await page.getTextContent()
 
-    // TextItem has a `str` property; TextMarkedContent does not — filter safely
+    // TextItem has a `str` property; TextMarkedContent does not.
+    // Cast through unknown to avoid pdfjs-dist's internal type complexity.
     const pageText = content.items
-      .filter((item): item is { str: string } => "str" in item)
-      .map((item) => item.str)
+      .filter((item) => "str" in item)
+      .map((item) => (item as unknown as { str: string }).str)
       .join(" ")
       .replace(/\s{2,}/g, " ") // collapse runs of whitespace
       .trim()
