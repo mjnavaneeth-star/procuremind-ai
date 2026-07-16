@@ -247,6 +247,7 @@ export default function ContractReport() {
   const [file, setFile] = React.useState<StoredContractFile | null | undefined>(undefined)
   const [ready, setReady] = React.useState(false)
   const [report, setReport] = React.useState<ContractAnalysisReport | null>(null)
+  const [analysisError, setAnalysisError] = React.useState<string | null>(null)
 
   React.useEffect(() => {
     setFile(readStoredContractFile())
@@ -256,14 +257,18 @@ export default function ContractReport() {
     if (!file) return
     let cancelled = false
 
-    // Simulated analysis delay (matches the staged loading UI below). Once
-    // it elapses, request the structured report from GeminiService — today
-    // this resolves instantly with mock data; tomorrow it will call Gemini.
     const timer = setTimeout(async () => {
-      const result = await GeminiService.analyzeContract(file.name)
-      if (!cancelled) {
-        setReport(result)
-        setReady(true)
+      try {
+        const result = await GeminiService.analyzeContract(file.name)
+        if (!cancelled) {
+          setReport(result)
+          setReady(true)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setAnalysisError(err instanceof Error ? err.message : "An unexpected error occurred.")
+          setReady(true)
+        }
       }
     }, 5000)
 
@@ -301,8 +306,28 @@ export default function ContractReport() {
     )
   }
 
-  if (!ready || !report) {
+  if (!ready) {
     return <AnalyzingScreen fileName={file.name} />
+  }
+
+  if (analysisError || !report) {
+    return (
+      <div className="max-w-lg mx-auto text-center py-24 space-y-4 animate-in fade-in duration-500">
+        <div className="w-14 h-14 bg-destructive/10 rounded-2xl mx-auto flex items-center justify-center">
+          <Sparkles className="w-6 h-6 text-destructive" />
+        </div>
+        <h2 className="text-xl font-semibold">Analysis failed</h2>
+        <p className="text-muted-foreground text-sm">
+          {analysisError ?? "Lex could not generate a report for this contract."}
+        </p>
+        <Link href="/contracts">
+          <span className="inline-flex items-center gap-2 text-primary font-medium hover:underline cursor-pointer">
+            <ArrowLeft className="w-4 h-4" />
+            Back to Contract Intelligence
+          </span>
+        </Link>
+      </div>
+    )
   }
 
   const riskProfile = getRiskProfile(report.riskScore.score)

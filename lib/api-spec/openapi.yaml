@@ -10,7 +10,38 @@ servers:
 tags:
   - name: health
     description: Health operations
+  - name: contract
+    description: Contract analysis operations
 paths:
+  /analyze-contract:
+    post:
+      operationId: analyzeContract
+      tags: [contract]
+      summary: Analyze a contract document with AI
+      description: |
+        Sends document text to the Gemini AI model and returns a structured
+        ContractAnalysisReport. Pass the full extracted text of the contract
+        as `documentText`; a filename is accepted as a fallback when text
+        extraction is not yet available.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AnalyzeContractRequest"
+      responses:
+        "200":
+          description: Structured contract analysis report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContractAnalysisReport"
+        "500":
+          description: Analysis failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
   /healthz:
     get:
       operationId: healthCheck
@@ -26,6 +57,34 @@ paths:
                 $ref: "#/components/schemas/HealthStatus"
 components:
   schemas:
+    AnalyzeContractRequest:
+      type: object
+      properties:
+        documentText:
+          type: string
+          description: >
+            The full extracted text of the contract document. A bare filename
+            is accepted as a fallback when text extraction is not yet wired in.
+      required:
+        - documentText
+
+    ContractAnalysisReport:
+      description: >
+        Structured AI analysis report returned by the Gemini model.
+        The exact shape is defined by the ContractAnalysisReport TypeScript
+        interface in the frontend; this schema is intentionally open so the
+        generated Zod type does not over-constrain the response.
+      type: object
+      additionalProperties: true
+
+    ApiError:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+
     HealthStatus:
       type: object
       properties:
