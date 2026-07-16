@@ -260,7 +260,7 @@ export default function ContractReport() {
 
     const timer = setTimeout(async () => {
       try {
-        const result = await GeminiService.analyzeContract(file.name)
+        const result = await GeminiService.analyzeContract(file.text)
         if (!cancelled) {
           setReport(result)
           setReady(true)

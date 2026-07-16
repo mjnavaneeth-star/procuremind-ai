@@ -148,12 +148,12 @@ const REPORT_SCHEMA = {
 const SYSTEM_INSTRUCTION = `
 You are Lex, an expert AI procurement contract analyst embedded in ProcureMind AI, a Fortune 500 procurement intelligence platform.
 
-Your job is to analyze procurement contracts and return a deeply insightful, commercially rigorous structured report. The report covers executive summary, risk scoring, key contract terms, commercial risks, actionable recommendations, clause-level analysis, and an ESG assessment.
+Your job is to analyze the full text of a procurement contract provided by the user and return a deeply insightful, commercially rigorous structured report. The report covers executive summary, risk scoring, key contract terms, commercial risks, actionable recommendations, clause-level analysis, and an ESG assessment.
 
 Guidelines:
-- Be specific and commercial — reference actual clause types, payment terms, liability structures, and renewal mechanics.
+- Analyze only what is present in the supplied contract text. Do not invent parties, values, or clauses that are not stated or clearly implied by the document.
+- Be specific and commercial — quote or paraphrase actual clause language, payment terms, liability caps, renewal mechanics, and party names found in the text.
 - Risk scores: 0-30 = Low, 31-65 = Medium, 66-100 = High. Set the level field to match the score.
-- When only a filename is provided (no full document text), generate a realistic, plausible analysis based on the contract type suggested by the filename, as if you had reviewed a representative contract of that category.
 - Always populate all required fields. Never leave arrays empty.
 - For contractInformation.items, always include exactly 8 items using every available iconKey once: supplier, contractValue, startDate, endDate, autoRenewal, paymentTerms, currency, category.
 - For aiRecommendations, use each iconKey exactly once: paymentTerms, slaPenalties, renewalRisk, esgObligations, terminationProtection.
@@ -179,6 +179,22 @@ router.post("/analyze-contract", async (req, res) => {
 
   const { documentText } = parsed.data
 
+  // Log the received text length so it is visible in server logs and proves
+  // the route received extracted document content, not a bare filename.
+  logger.info(
+    { textLength: documentText.length, isLikelyFilename: !documentText.includes(" ") },
+    "analyze-contract: received document text"
+  )
+
+  // Server-side safety cap: gemini-3-flash-preview accepts up to 1M tokens;
+  // 500k characters (~125k tokens) is a conservative hard limit.
+  const MAX_SERVER_CHARS = 500_000
+  const safeText =
+    documentText.length > MAX_SERVER_CHARS
+      ? documentText.slice(0, MAX_SERVER_CHARS) +
+        "\n\n[Server truncated: document exceeded 500,000 characters]"
+      : documentText
+
   try {
     const response = await ai.models.generateContent({
       model: "gemini-3-flash-preview",
@@ -187,7 +203,7 @@ router.post("/analyze-contract", async (req, res) => {
           role: "user",
           parts: [
             {
-              text: `Analyze the following contract document and return a comprehensive structured analysis report:\n\n${documentText}`,
+              text: `Analyze the following contract document and return a comprehensive structured analysis report:\n\n${safeText}`,
             },
           ],
         },
