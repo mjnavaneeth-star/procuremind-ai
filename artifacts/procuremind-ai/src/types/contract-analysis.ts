@@ -2,10 +2,9 @@
  * Type definitions for the Contract Intelligence (Lex) AI Analysis Report.
  *
  * These interfaces define the exact JSON contract between the AI Report page
- * and the analysis service (see `src/services/GeminiService.ts`). The service
- * layer currently returns mock data conforming to these shapes; when the real
- * Gemini API is wired in, its response must be mapped to this same contract so
- * no changes are required on the UI side.
+ * and the Gemini-backed analysis service (see `src/services/GeminiService.ts`).
+ * The API server enforces this shape via a structured JSON output schema passed
+ * to Gemini, so no remapping is needed between the raw API response and the UI.
  */
 
 // ---------------------------------------------------------------------------
