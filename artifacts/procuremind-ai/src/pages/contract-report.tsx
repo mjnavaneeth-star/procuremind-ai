@@ -30,6 +30,7 @@ import {
   Radar,
   ResponsiveContainer,
 } from "recharts"
+import { useToast } from "@/hooks/use-toast"
 import {
   ArrowLeft,
   Sparkles,
@@ -404,6 +405,8 @@ export default function ContractReport() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file, retryCount])
 
+  const { toast } = useToast()
+
   const handleRetry = React.useCallback(() => {
     setAnalysisError(null)
     setRateLimitSeconds(null)
@@ -411,6 +414,68 @@ export default function ContractReport() {
     setReady(false)
     setRetryCount((n) => n + 1)
   }, [])
+
+  // ── PDF export ─────────────────────────────────────────────────────────────
+  const [isPdfLoading, setIsPdfLoading] = React.useState(false)
+
+  const handlePdfExport = React.useCallback(async () => {
+    if (!report || !file) return
+    setIsPdfLoading(true)
+    try {
+      // Yield one frame so the loading state renders before jsPDF's
+      // synchronous document-building blocks the main thread.
+      await new Promise<void>((resolve) => setTimeout(resolve, 16))
+      exportToPDF(report, file.name)
+    } catch (err) {
+      toast({
+        title: "PDF export failed",
+        description:
+          err instanceof Error
+            ? err.message
+            : "Could not generate the PDF. Please try again.",
+        variant: "destructive",
+      })
+    } finally {
+      setIsPdfLoading(false)
+    }
+  }, [report, file, toast])
+
+  // ── Share report ───────────────────────────────────────────────────────────
+  const [isShareLoading, setIsShareLoading] = React.useState(false)
+
+  const handleShare = React.useCallback(async () => {
+    if (!report || !file) return
+    setIsShareLoading(true)
+    const url = window.location.href
+    const title = `Lex Analysis — ${file.name}`
+    const text = `AI contract analysis · Risk Score: ${report.riskScore.score}/100 (${report.riskScore.level} Risk)`
+
+    try {
+      if (typeof navigator.share === "function") {
+        // Web Share API — works on mobile and some desktop browsers (Edge, Chrome)
+        await navigator.share({ title, text, url })
+        // navigator.share resolves on success; AbortError if user cancels — not an error
+      } else {
+        // Desktop fallback: copy the current URL to clipboard
+        await navigator.clipboard.writeText(url)
+        toast({
+          title: "Link copied to clipboard",
+          description: "Paste it anywhere to share this report.",
+        })
+      }
+    } catch (err) {
+      // AbortError = user cancelled the native share sheet — silent
+      if (err instanceof Error && err.name === "AbortError") return
+      // Clipboard blocked (e.g. permissions) → final fallback: prompt
+      toast({
+        title: "Could not copy link",
+        description: "Please copy the URL from your browser's address bar.",
+        variant: "destructive",
+      })
+    } finally {
+      setIsShareLoading(false)
+    }
+  }, [report, file, toast])
 
   if (file === undefined) {
     return (
@@ -634,11 +699,12 @@ export default function ContractReport() {
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <button
-            onClick={() => exportToPDF(report, file.name)}
-            className="px-4 py-2 bg-background border rounded-lg text-sm font-medium hover:bg-muted transition-colors flex items-center gap-2"
+            onClick={() => { void handlePdfExport() }}
+            disabled={isPdfLoading}
+            className="px-4 py-2 bg-background border rounded-lg text-sm font-medium hover:bg-muted transition-colors flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <FileDown className="w-4 h-4" />
-            Download PDF
+            {isPdfLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
+            {isPdfLoading ? "Generating…" : "Download PDF"}
           </button>
           <button
             onClick={() => exportToExcel(report, file.name)}
@@ -647,8 +713,12 @@ export default function ContractReport() {
             <FileSpreadsheet className="w-4 h-4" />
             Export Excel
           </button>
-          <button className="px-4 py-2 bg-primary text-primary-foreground rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors shadow-sm flex items-center gap-2">
-            <Share2 className="w-4 h-4" />
+          <button
+            onClick={() => { void handleShare() }}
+            disabled={isShareLoading}
+            className="px-4 py-2 bg-primary text-primary-foreground rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors shadow-sm flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+          >
+            {isShareLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Share2 className="w-4 h-4" />}
             Share Report
           </button>
         </div>
@@ -880,11 +950,12 @@ export default function ContractReport() {
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <button
-            onClick={() => exportToPDF(report, file.name)}
-            className="px-4 py-2 bg-background border rounded-lg text-sm font-medium hover:bg-muted transition-colors flex items-center gap-2"
+            onClick={() => { void handlePdfExport() }}
+            disabled={isPdfLoading}
+            className="px-4 py-2 bg-background border rounded-lg text-sm font-medium hover:bg-muted transition-colors flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <FileDown className="w-4 h-4" />
-            Download PDF
+            {isPdfLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
+            {isPdfLoading ? "Generating…" : "Download PDF"}
           </button>
           <button
             onClick={() => exportToExcel(report, file.name)}
@@ -893,8 +964,12 @@ export default function ContractReport() {
             <FileSpreadsheet className="w-4 h-4" />
             Export Excel
           </button>
-          <button className="px-4 py-2 bg-primary text-primary-foreground rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors shadow-sm flex items-center gap-2">
-            <Share2 className="w-4 h-4" />
+          <button
+            onClick={() => { void handleShare() }}
+            disabled={isShareLoading}
+            className="px-4 py-2 bg-primary text-primary-foreground rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors shadow-sm flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+          >
+            {isShareLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Share2 className="w-4 h-4" />}
             Share Report
           </button>
         </div>

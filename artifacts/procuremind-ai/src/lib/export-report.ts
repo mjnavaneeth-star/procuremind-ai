@@ -230,7 +230,22 @@ export function exportToPDF(report: ContractAnalysisReport, fileName: string): v
   }
 
   const safeName = fileName.replace(/\.[^.]+$/, "").replace(/[^a-z0-9_-]/gi, "_")
-  doc.save(`${safeName}_lex_report.pdf`)
+  const outputFileName = `${safeName}_lex_report.pdf`
+
+  // Use blob + hidden anchor instead of doc.save() which internally calls
+  // window.open(), causing popup-blocked blank windows in iframe environments
+  // (e.g. Replit preview) and any browser with strict popup blocking.
+  const blob = doc.output("blob")
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement("a")
+  link.href = url
+  link.download = outputFileName
+  link.style.display = "none"
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  // Revoke the object URL after enough time for the download to start
+  setTimeout(() => URL.revokeObjectURL(url), 15_000)
 }
 
 // ---------------------------------------------------------------------------
