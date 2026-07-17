@@ -1,0 +1,94 @@
+Refactor the existing Dashboard into the ProcureMind AI Executive Dashboard.
+
+Do not create a new page.
+
+Reuse the existing Dashboard layout, components, styling, navigation, and responsiveness wherever possible.
+
+Objective
+
+Replace the current hardcoded demonstration content with live executive intelligence aggregated from Lex, Atlas, and Pulse.
+
+Preserve the existing visual design while transforming it into a production-ready Executive Dashboard.
+
+Replace all hardcoded values
+
+Remove demo values including:
+
+Chief Procurement Officer Dashboard
+Q3 2024
+$1.24B
+2,845 Suppliers
+B+ ESG
+$42.5M Savings Opportunity
+
+These values should come dynamically from uploaded datasets and completed modules whenever available.
+
+Update Executive KPI Cards
+
+Replace existing cards with:
+
+Procurement Health Score (Pulse)
+Total Spend (Pulse)
+Cost Savings Achieved (Pulse)
+Contracts at Risk (Lex)
+Active Strategic Sourcing Events (Atlas)
+High-Risk Suppliers (Lex + Atlas)
+
+If no module data exists, display professional empty states rather than mock values.
+
+Replace Recent AI Insights
+
+Replace the existing AI Insights panel with the same Executive Procurement Briefing experience already implemented in Pulse.
+
+Reuse the same component and styling where possible.
+
+Display:
+
+Executive Summary
+Performance Highlights
+Key Risks
+Recommended Executive Actions
+
+This briefing should summarize all available platform data.
+
+Update Charts
+
+Replace demonstration charts with live executive summaries derived from Pulse.
+
+Do not duplicate detailed analytics that already exist inside Pulse.
+
+Keep the Dashboard focused on executive decision-making.
+
+Add Module Summary Cards
+
+Surface compact summaries for:
+
+Lex
+Atlas
+Pulse
+
+Each card should include key metrics and a button to open the corresponding module.
+
+Quick Actions
+
+Retain and improve the existing action area.
+
+Include:
+
+Analyze Contract
+Start Strategic Sourcing
+Upload Spend Dataset
+Ask Nova
+Preserve Architecture
+
+Do not redesign the application.
+
+Reuse existing components whenever possible.
+
+Reuse existing state management.
+
+Reuse existing styling.
+
+Avoid duplicate logic.
+
+Only modernize the Dashboard using live data from completed modules.

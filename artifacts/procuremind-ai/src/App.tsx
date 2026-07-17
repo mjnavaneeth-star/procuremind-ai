@@ -5,6 +5,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { ThemeProvider } from 'next-themes';
 import NotFound from '@/pages/not-found';
 import { Layout } from '@/components/layout';
+import { PulseProvider } from '@/contexts/pulse-context';
 import Dashboard from '@/pages/dashboard';
 import ContractIntelligence from '@/pages/contracts';
 import ContractReport from '@/pages/contract-report';
@@ -52,9 +53,11 @@ function App() {
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
-          <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
-            <Router />
-          </WouterRouter>
+          <PulseProvider>
+            <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
+              <Router />
+            </WouterRouter>
+          </PulseProvider>
           {/* <Toaster /> assumed present in real repo, left commented out to avoid build errors if missing */}
         </TooltipProvider>
       </QueryClientProvider>

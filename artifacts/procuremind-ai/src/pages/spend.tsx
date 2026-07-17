@@ -50,6 +50,7 @@ import { cn } from "@/lib/utils"
 import { parseSpendData } from "@/lib/parse-spend-data"
 import { exportPulseToPDF, exportPulseToExcel } from "@/lib/export-pulse"
 import { PulseService, RateLimitError } from "@/services/PulseService"
+import { usePulseContext } from "@/contexts/pulse-context"
 import type {
   PulseInsights,
   PulseInsightsState,
@@ -685,6 +686,10 @@ export default function SpendIntelligence() {
   const [retrySeconds, setRetrySeconds]   = React.useState<number | null>(null)
   const retryTimerRef = React.useRef<ReturnType<typeof setInterval> | null>(null)
 
+  // Sync parsed metrics + AI insights to the shared PulseContext so the
+  // Executive Dashboard can display live data without a duplicate API call.
+  const { setMetrics: setSharedMetrics, setInsights: setSharedInsights } = usePulseContext()
+
   const recommendations = React.useMemo(
     () => (metrics ? buildRecommendations(metrics) : []),
     [metrics]
@@ -709,6 +714,7 @@ export default function SpendIntelligence() {
       const buffer = await file.arrayBuffer()
       const { metrics: parsed, warnings: warns } = parseSpendData(buffer, file.name)
       setMetrics(parsed)
+      setSharedMetrics(parsed)   // sync to Executive Dashboard
       setWarnings(warns)
       setUploadState("ready")
     } catch (err) {
@@ -734,6 +740,7 @@ export default function SpendIntelligence() {
     try {
       const result = await PulseService.generateInsights(metrics)
       setInsights(result)
+      setSharedInsights(result)  // sync to Executive Dashboard
       setInsightsState("ready")
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Executive Briefing generation failed."
@@ -838,7 +845,7 @@ export default function SpendIntelligence() {
         {/* Export toolbar */}
         <div className="flex items-center gap-2 flex-wrap">
           <button
-            onClick={() => setUploadState("idle")}
+            onClick={() => { setUploadState("idle"); setSharedMetrics(null); setSharedInsights(null) }}
             className="inline-flex items-center gap-1.5 rounded-lg border bg-background px-3 py-1.5 text-xs font-medium hover:bg-muted transition-colors"
           >
             <X className="w-3.5 h-3.5" />

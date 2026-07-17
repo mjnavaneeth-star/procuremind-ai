@@ -1,0 +1,1 @@
+- [Cross-module state sharing](cross-module-state.md) — Pulse writes to PulseContext; Dashboard reads from it for live KPIs and briefing.
