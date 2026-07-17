@@ -289,6 +289,11 @@ interface GeminiErrorBody {
     code?: number
     message?: string
     status?: string
+    // Gemini includes a RetryInfo entry here when rate-limited
+    details?: Array<{
+      "@type"?: string
+      retryDelay?: string  // e.g. "38s" or "38.717172439s"
+    }>
   }
 }
 
@@ -297,6 +302,7 @@ function parseGeminiApiError(err: unknown): {
   geminiCode: number | undefined
   geminiStatus: string | undefined
   message: string
+  retryAfterSeconds: number | undefined
   raw: string
 } {
   const raw = err instanceof Error ? err.message : String(err)
@@ -304,6 +310,7 @@ function parseGeminiApiError(err: unknown): {
   let geminiCode: number | undefined
   let geminiStatus: string | undefined
   let message = raw
+  let retryAfterSeconds: number | undefined
 
   // ApiError from @google/genai serialises the HTTP response body as the
   // error message string.  Try to pull the structured error out of it.
@@ -314,12 +321,19 @@ function parseGeminiApiError(err: unknown): {
       geminiStatus = body.error.status
       message = body.error.message ?? raw
       if (geminiCode) httpStatus = geminiCode
+
+      // Extract the retry delay from the RetryInfo detail entry
+      const retryInfo = body.error.details?.find((d) => d.retryDelay)
+      if (retryInfo?.retryDelay) {
+        const match = retryInfo.retryDelay.match(/^([\d.]+)s?$/)
+        if (match) retryAfterSeconds = Math.ceil(parseFloat(match[1]))
+      }
     }
   } catch {
     // message is already set to raw above
   }
 
-  return { httpStatus, geminiCode, geminiStatus, message, raw }
+  return { httpStatus, geminiCode, geminiStatus, message, retryAfterSeconds, raw }
 }
 
 // ---------------------------------------------------------------------------
@@ -517,7 +531,7 @@ router.post("/analyze-contract", async (req, res) => {
     }
 
     // stage === "gemini_call": HTTP-level or API-level Gemini error
-    const { httpStatus, geminiCode, geminiStatus, message } = parseGeminiApiError(err)
+    const { httpStatus, geminiCode, geminiStatus, message, retryAfterSeconds } = parseGeminiApiError(err)
 
     logger.error(
       {
@@ -542,6 +556,10 @@ router.post("/analyze-contract", async (req, res) => {
 
     res.status(responseStatus).json({
       error: userFacingError,
+      // retryAfterSeconds is included on 429s regardless of dev/prod so the
+      // client can show an accurate countdown without relying on the dev-only
+      // detail block.
+      ...(geminiCode === 429 && retryAfterSeconds !== undefined && { retryAfterSeconds }),
       ...(isDev && {
         detail: {
           stage,

@@ -61,7 +61,7 @@ import {
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { readStoredContractFile, type StoredContractFile } from "@/lib/lex-contract-store"
-import { GeminiService } from "@/services/GeminiService"
+import { GeminiService, RateLimitError } from "@/services/GeminiService"
 import { exportToPDF, exportToExcel } from "@/lib/export-report"
 import type {
   ContractAnalysisReport,
@@ -347,14 +347,34 @@ export default function ContractReport() {
   const [ready, setReady] = React.useState(false)
   const [report, setReport] = React.useState<ContractAnalysisReport | null>(null)
   const [analysisError, setAnalysisError] = React.useState<string | null>(null)
+  // retryCount increments on each manual retry, re-triggering the analysis effect
+  const [retryCount, setRetryCount] = React.useState(0)
+  // rateLimitSeconds: the initial wait duration from the server (fixed once set)
+  const [rateLimitSeconds, setRateLimitSeconds] = React.useState<number | null>(null)
+  // countdown: ticks down from rateLimitSeconds to 0; null = not rate-limited
+  const [countdown, setCountdown] = React.useState<number | null>(null)
 
   React.useEffect(() => {
     setFile(readStoredContractFile())
   }, [])
 
+  // Decrement countdown by 1 every second until it reaches 0
+  React.useEffect(() => {
+    if (countdown === null || countdown <= 0) return
+    const id = setTimeout(() => {
+      setCountdown((c) => (c !== null && c > 1 ? c - 1 : 0))
+    }, 1000)
+    return () => clearTimeout(id)
+  }, [countdown])
+
+  // Re-runs on initial load and on every manual retry
   React.useEffect(() => {
     if (!file) return
     let cancelled = false
+
+    // First analysis: wait 5 s to let the animated loader play.
+    // Retries: 800 ms — just enough to show the loader before re-calling.
+    const delay = retryCount === 0 ? 5000 : 800
 
     const timer = setTimeout(async () => {
       try {
@@ -365,17 +385,32 @@ export default function ContractReport() {
         }
       } catch (err) {
         if (!cancelled) {
-          setAnalysisError(err instanceof Error ? err.message : "An unexpected error occurred.")
+          if (err instanceof RateLimitError) {
+            setAnalysisError(err.message)
+            setRateLimitSeconds(err.retryAfterSeconds)
+            setCountdown(err.retryAfterSeconds)
+          } else {
+            setAnalysisError(err instanceof Error ? err.message : "An unexpected error occurred.")
+          }
           setReady(true)
         }
       }
-    }, 5000)
+    }, delay)
 
     return () => {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [file])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file, retryCount])
+
+  const handleRetry = React.useCallback(() => {
+    setAnalysisError(null)
+    setRateLimitSeconds(null)
+    setCountdown(null)
+    setReady(false)
+    setRetryCount((n) => n + 1)
+  }, [])
 
   if (file === undefined) {
     return (
@@ -409,6 +444,112 @@ export default function ContractReport() {
     return <AnalyzingScreen fileName={file.name} />
   }
 
+  // ── Rate-limit screen ───────────────────────────────────────────────────────
+  if (analysisError && rateLimitSeconds !== null) {
+    const initialSeconds = rateLimitSeconds
+    const isReady = countdown === null || countdown <= 0
+    const ringRadius = 44
+    const circumference = 2 * Math.PI * ringRadius
+    // Ring shows time REMAINING (full = all time left, empty = elapsed)
+    const ringOffset = isReady || initialSeconds === 0
+      ? circumference
+      : circumference - (countdown! / initialSeconds) * circumference
+
+    return (
+      <div className="max-w-lg mx-auto py-16 space-y-8 animate-in fade-in duration-500">
+        {/* Icon + title */}
+        <div className="flex flex-col items-center text-center space-y-3">
+          <div className="w-14 h-14 bg-amber-500/10 rounded-2xl flex items-center justify-center">
+            <Clock3 className="w-7 h-7 text-amber-500" />
+          </div>
+          <h2 className="text-xl font-semibold">AI Quota Temporarily Reached</h2>
+          <p className="text-muted-foreground text-sm max-w-sm">
+            Lex uses Google Gemini, which applies a short request limit. Your contract
+            is still loaded — no need to re-upload.
+          </p>
+        </div>
+
+        {/* Contract file chip */}
+        {file && (
+          <div className="flex items-center gap-3 rounded-xl border bg-muted/30 px-4 py-3 mx-auto max-w-sm">
+            <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
+              <FileText className="w-4 h-4 text-primary" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium truncate text-foreground">{file.name}</p>
+              <p className="text-xs text-muted-foreground">Contract loaded · ready to retry</p>
+            </div>
+            <CheckCircle2 className="w-4 h-4 text-primary shrink-0" />
+          </div>
+        )}
+
+        {/* Countdown ring */}
+        {initialSeconds > 0 && (
+          <div className="flex flex-col items-center gap-3">
+            <div className="relative w-28 h-28">
+              <svg width="112" height="112" viewBox="0 0 112 112" className="-rotate-90">
+                <circle
+                  cx="56" cy="56" r={ringRadius}
+                  strokeWidth="6" fill="none"
+                  className="stroke-muted"
+                />
+                <circle
+                  cx="56" cy="56" r={ringRadius}
+                  strokeWidth="6" fill="none"
+                  strokeDasharray={circumference}
+                  strokeDashoffset={ringOffset}
+                  strokeLinecap="round"
+                  className="stroke-amber-500 transition-all duration-1000 ease-linear"
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                {isReady ? (
+                  <CheckCircle2 className="w-7 h-7 text-amber-500" />
+                ) : (
+                  <>
+                    <span className="text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 leading-none">
+                      {countdown}
+                    </span>
+                    <span className="text-[10px] text-muted-foreground font-medium">sec</span>
+                  </>
+                )}
+              </div>
+            </div>
+            <p className="text-sm text-muted-foreground text-center">
+              {isReady
+                ? "Ready — click Retry Analysis to continue"
+                : `Retry available in ${countdown} second${countdown === 1 ? "" : "s"}`}
+            </p>
+          </div>
+        )}
+
+        {/* Actions */}
+        <div className="flex flex-col items-center gap-3">
+          <button
+            onClick={handleRetry}
+            disabled={!isReady}
+            className={cn(
+              "inline-flex items-center gap-2 px-6 py-3 rounded-xl text-sm font-semibold transition-all",
+              isReady
+                ? "bg-primary text-primary-foreground hover:bg-primary/90 shadow-md"
+                : "bg-muted text-muted-foreground cursor-not-allowed"
+            )}
+          >
+            <RefreshCcw className={cn("w-4 h-4", !isReady && "animate-spin-slow")} />
+            Retry Analysis
+          </button>
+          <Link href="/contracts">
+            <span className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors cursor-pointer">
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Upload a different contract
+            </span>
+          </Link>
+        </div>
+      </div>
+    )
+  }
+
+  // ── Generic error screen ─────────────────────────────────────────────────
   if (analysisError || !report) {
     // Split the error message into a headline (first line) and a diagnostic
     // detail block (remaining lines).  The detail is populated by the server
@@ -452,12 +593,19 @@ export default function ContractReport() {
           </div>
         )}
 
-        {/* Navigation */}
-        <div className="flex items-center justify-center gap-4">
+        {/* Actions */}
+        <div className="flex flex-col items-center gap-3">
+          <button
+            onClick={handleRetry}
+            className="inline-flex items-center gap-2 px-5 py-2.5 bg-primary text-primary-foreground rounded-lg text-sm font-semibold hover:bg-primary/90 transition-colors shadow-sm"
+          >
+            <RefreshCcw className="w-4 h-4" />
+            Retry Analysis
+          </button>
           <Link href="/contracts">
-            <span className="inline-flex items-center gap-2 text-primary font-medium hover:underline cursor-pointer text-sm">
+            <span className="inline-flex items-center gap-2 text-muted-foreground hover:text-foreground transition-colors cursor-pointer text-sm">
               <ArrowLeft className="w-4 h-4" />
-              Back to Contract Intelligence
+              Upload a different contract
             </span>
           </Link>
         </div>

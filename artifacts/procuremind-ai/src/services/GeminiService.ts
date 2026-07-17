@@ -10,16 +10,38 @@
  *   touches the browser bundle.
  * - `analyzeContract` is the single entry point the UI calls. Pass the full
  *   extracted text of the uploaded contract as `documentText`.
- * - On any non-2xx response the method throws a richly-detailed Error so the
- *   UI can surface the exact failure stage rather than a generic message.
- * - In development the server embeds a `detail` object in error responses;
- *   the service formats that into the thrown message so it appears both in
- *   the UI and in browser devtools without opening server logs.
+ * - Throws `RateLimitError` on HTTP 429 so callers can distinguish quota
+ *   exhaustion from other failures and present a retry-with-countdown UI.
+ * - On any other non-2xx response the method throws a plain Error with
+ *   rich diagnostic detail (stage, cause, Gemini code) in development.
  */
 
 import type { ContractAnalysisReport } from "@/types/contract-analysis"
 
-// Shape of the `detail` block the server includes in dev-mode error responses
+// ---------------------------------------------------------------------------
+// Typed error classes
+// ---------------------------------------------------------------------------
+
+/**
+ * Thrown when the server returns HTTP 429 (Gemini quota exhausted).
+ * `retryAfterSeconds` is populated when the server includes the Gemini
+ * RetryInfo delay; null means the delay is unknown.
+ */
+export class RateLimitError extends Error {
+  readonly isRateLimit = true as const
+  readonly retryAfterSeconds: number | null
+
+  constructor(message: string, retryAfterSeconds: number | null) {
+    super(message)
+    this.name = "RateLimitError"
+    this.retryAfterSeconds = retryAfterSeconds
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Internal types for server error response shapes
+// ---------------------------------------------------------------------------
+
 interface ServerErrorDetail {
   stage?: string
   message?: string
@@ -34,20 +56,32 @@ interface ServerErrorDetail {
 
 interface ServerErrorBody {
   error?: string
+  /** Seconds until Gemini accepts requests again. Present on 429 responses. */
+  retryAfterSeconds?: number
+  /** Dev-only diagnostic block. */
   detail?: ServerErrorDetail
 }
 
-/** Request timeout in milliseconds.  Gemini can be slow on large documents. */
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+/** Request timeout in milliseconds. Gemini can be slow on large documents. */
 const REQUEST_TIMEOUT_MS = 90_000
+
+// ---------------------------------------------------------------------------
+// Service
+// ---------------------------------------------------------------------------
 
 class GeminiServiceImpl {
   /**
    * Sends `documentText` to the Gemini-backed API endpoint and returns a
    * structured `ContractAnalysisReport`.
    *
-   * Throws a descriptive Error on any failure.  In development the error
-   * message includes the pipeline stage, Gemini error detail, and a preview
-   * of the raw AI response so failures are diagnosable without server logs.
+   * Throws `RateLimitError` on HTTP 429 (carries `retryAfterSeconds`).
+   * Throws `Error` for all other failures.  In development the error message
+   * includes pipeline stage, Gemini detail, and a raw response preview so
+   * failures are diagnosable without opening server logs.
    */
   async analyzeContract(documentText: string): Promise<ContractAnalysisReport> {
     // ── Request preparation ─────────────────────────────────────────────────
@@ -83,7 +117,9 @@ class GeminiServiceImpl {
         const msg =
           `Analysis timed out after ${REQUEST_TIMEOUT_MS / 1000} seconds. ` +
           "The document may be too large or the AI service is slow. Please try again."
-        console.error("[Lex/GeminiService] Fetch aborted (timeout)", { documentTextLength: documentText.length })
+        console.error("[Lex/GeminiService] Fetch aborted (timeout)", {
+          documentTextLength: documentText.length,
+        })
         throw new Error(msg)
       }
       console.error("[Lex/GeminiService] Fetch threw a network error", { fetchErr })
@@ -101,7 +137,7 @@ class GeminiServiceImpl {
         rawErrorText = await response.text()
         errorBody = JSON.parse(rawErrorText) as ServerErrorBody
       } catch {
-        // keep rawErrorText as-is if it wasn't JSON
+        // keep rawErrorText as-is if body wasn't JSON
       }
 
       console.error("[Lex/GeminiService] Server returned error response", {
@@ -110,20 +146,27 @@ class GeminiServiceImpl {
         errorBody,
       })
 
-      // Build a message that includes every diagnostic detail available.
-      // The `detail` block is only present in development builds.
-      const parts: string[] = []
+      // ── 429 Rate limit — throw typed error so UI can show retry UI ────────
+      if (response.status === 429) {
+        const retryAfterSeconds = errorBody.retryAfterSeconds ?? null
+        const userMessage =
+          errorBody.error ?? "Gemini rate limit reached — please wait a moment and try again."
+        throw new RateLimitError(userMessage, retryAfterSeconds)
+      }
 
+      // ── Other errors — build a rich diagnostic message ────────────────────
+      const parts: string[] = []
       const topLevel = errorBody.error ?? `HTTP ${response.status} ${response.statusText}`
       parts.push(topLevel)
 
       const d = errorBody.detail
       if (d) {
-        if (d.stage)   parts.push(`Stage: ${d.stage}`)
+        if (d.stage) parts.push(`Stage: ${d.stage}`)
         if (d.message && d.message !== topLevel) parts.push(`Cause: ${d.message}`)
-        if (d.geminiCode)   parts.push(`Gemini code: ${d.geminiCode} (${d.geminiStatus ?? ""})`)
+        if (d.geminiCode) parts.push(`Gemini code: ${d.geminiCode} (${d.geminiStatus ?? ""})`)
         if (d.promptLength) parts.push(`Prompt size: ${d.promptLength.toLocaleString()} chars`)
-        if (d.documentTextLength) parts.push(`Document text: ${d.documentTextLength.toLocaleString()} chars`)
+        if (d.documentTextLength)
+          parts.push(`Document text: ${d.documentTextLength.toLocaleString()} chars`)
         if (d.rawTextPreview) parts.push(`AI response preview:\n${d.rawTextPreview}`)
       }
 
@@ -136,7 +179,10 @@ class GeminiServiceImpl {
       report = (await response.json()) as ContractAnalysisReport
     } catch (parseErr) {
       const msg = parseErr instanceof Error ? parseErr.message : String(parseErr)
-      console.error("[Lex/GeminiService] Failed to parse successful API response as JSON", { parseErr })
+      console.error(
+        "[Lex/GeminiService] Failed to parse successful API response as JSON",
+        { parseErr }
+      )
       throw new Error(`Server returned a successful response but it was not valid JSON: ${msg}`)
     }
 
