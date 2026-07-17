@@ -1,0 +1,121 @@
+Build Pulse – Procurement Performance Intelligence as the third core module of ProcureMind AI.
+
+Objective
+
+Create an executive procurement performance dashboard driven by uploaded spend data (CSV/Excel). Pulse should focus on procurement performance, year-over-year improvement, and executive decision support—not just traditional spend analytics.
+
+Data Source
+
+Use the uploaded procurement dataset(s) as the primary source.
+
+Support:
+
+CSV
+Excel (.xlsx)
+
+Automatically detect:
+
+Current Year
+Previous Year
+
+Generate all KPIs dynamically from the uploaded data.
+
+Executive Dashboard
+
+Build KPI cards for:
+
+Total Spend
+Spend vs Previous Year (%)
+Cost Savings Achieved
+Procurement Cycle Time
+Contract Compliance
+Maverick Spend
+
+Include trend indicators (↑ ↓) where appropriate.
+
+Year-over-Year Performance
+
+Create comparison visuals for:
+
+Spend
+Savings
+Procurement Cycle Time
+Contract Compliance
+Maverick Spend
+
+Show both absolute values and percentage improvements.
+
+Supporting Analytics
+
+Include:
+
+Spend by Category
+Spend by Supplier
+Spend by Region
+Top 10 Suppliers
+Top Categories
+
+These are supporting insights—not the primary focus.
+
+AI Executive Insights
+
+Use the existing AI Provider Factory (Gemini/OpenRouter/Groq).
+
+Generate:
+
+Executive Summary
+Major performance improvements
+Procurement risks
+Recommended executive actions
+Year-over-year interpretation
+
+AI should explain the data—not calculate it.
+
+All calculations must be deterministic.
+
+Recommendations
+
+Generate an executive recommendation panel containing examples such as:
+
+Supplier consolidation opportunities
+Payment term improvements
+Rebid opportunities
+Maverick spend reduction
+Contract compliance improvements
+Exports
+
+Implement:
+
+PDF Export
+Excel Export
+Share Report
+
+Reuse the same implementation pattern as Lex and Atlas.
+
+UI
+
+Match the existing ProcureMind AI design language:
+
+Executive KPI cards
+Charts
+AI insight cards
+Responsive layout
+Loading states
+Error handling
+Architecture
+Reuse existing provider abstraction.
+Reuse export utilities.
+Follow the same modular architecture as Lex and Atlas.
+No mock data once uploaded data is available.
+Preserve TypeScript strictness.
+Zero compilation errors.
+
+Create a checkpoint before making major structural changes.
+
+When complete, provide a summary of:
+
+Files created
+Files modified
+New APIs
+Components added
+Any remaining TODOs
