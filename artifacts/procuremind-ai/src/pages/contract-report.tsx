@@ -410,21 +410,57 @@ export default function ContractReport() {
   }
 
   if (analysisError || !report) {
+    // Split the error message into a headline (first line) and a diagnostic
+    // detail block (remaining lines).  The detail is populated by the server
+    // in development builds and by the client timeout / network handler.
+    const errorLines = (analysisError ?? "Lex could not generate a report for this contract.").split("\n")
+    const errorHeadline = errorLines[0]
+    const errorDetail = errorLines.slice(1).join("\n").trim()
+
     return (
-      <div className="max-w-lg mx-auto text-center py-24 space-y-4 animate-in fade-in duration-500">
-        <div className="w-14 h-14 bg-destructive/10 rounded-2xl mx-auto flex items-center justify-center">
-          <Sparkles className="w-6 h-6 text-destructive" />
+      <div className="max-w-2xl mx-auto py-16 space-y-6 animate-in fade-in duration-500">
+        {/* Icon + headline */}
+        <div className="flex flex-col items-center text-center space-y-3">
+          <div className="w-14 h-14 bg-destructive/10 rounded-2xl flex items-center justify-center">
+            <Sparkles className="w-6 h-6 text-destructive" />
+          </div>
+          <h2 className="text-xl font-semibold">Analysis failed</h2>
+          <p className="text-muted-foreground text-sm max-w-md">{errorHeadline}</p>
         </div>
-        <h2 className="text-xl font-semibold">Analysis failed</h2>
-        <p className="text-muted-foreground text-sm">
-          {analysisError ?? "Lex could not generate a report for this contract."}
-        </p>
-        <Link href="/contracts">
-          <span className="inline-flex items-center gap-2 text-primary font-medium hover:underline cursor-pointer">
-            <ArrowLeft className="w-4 h-4" />
-            Back to Contract Intelligence
-          </span>
-        </Link>
+
+        {/* Diagnostic detail block — shown whenever extra context is present */}
+        {errorDetail && (
+          <div className="rounded-lg border border-destructive/30 bg-destructive/5 overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-2 border-b border-destructive/20 bg-destructive/10">
+              <span className="text-xs font-semibold text-destructive uppercase tracking-wider">
+                Diagnostic detail
+              </span>
+              <button
+                onClick={() => {
+                  void navigator.clipboard.writeText(
+                    [errorHeadline, errorDetail].filter(Boolean).join("\n")
+                  )
+                }}
+                className="text-xs text-destructive/70 hover:text-destructive transition-colors font-medium"
+              >
+                Copy
+              </button>
+            </div>
+            <pre className="text-xs font-mono text-destructive/80 p-4 overflow-x-auto whitespace-pre-wrap break-all max-h-72 overflow-y-auto leading-relaxed">
+              {errorDetail}
+            </pre>
+          </div>
+        )}
+
+        {/* Navigation */}
+        <div className="flex items-center justify-center gap-4">
+          <Link href="/contracts">
+            <span className="inline-flex items-center gap-2 text-primary font-medium hover:underline cursor-pointer text-sm">
+              <ArrowLeft className="w-4 h-4" />
+              Back to Contract Intelligence
+            </span>
+          </Link>
+        </div>
       </div>
     )
   }

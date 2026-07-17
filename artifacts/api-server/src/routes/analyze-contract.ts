@@ -5,6 +5,8 @@ import { logger } from "../lib/logger.js"
 
 const router: IRouter = Router()
 
+const isDev = process.env.NODE_ENV !== "production"
+
 // ---------------------------------------------------------------------------
 // Gemini client — instantiated once at module load.
 // GEMINI_API_KEY is read from the environment (stored as a Replit Secret).
@@ -277,6 +279,50 @@ DO NOT cluster all contracts in the 40–55 band. Scores must reflect actual ris
 `
 
 // ---------------------------------------------------------------------------
+// Helper: extract a human-readable detail string from any thrown value.
+// Handles @google/genai ApiError (whose .message is raw JSON), plain Errors,
+// and unknown throws.
+// ---------------------------------------------------------------------------
+
+interface GeminiErrorBody {
+  error?: {
+    code?: number
+    message?: string
+    status?: string
+  }
+}
+
+function parseGeminiApiError(err: unknown): {
+  httpStatus: number
+  geminiCode: number | undefined
+  geminiStatus: string | undefined
+  message: string
+  raw: string
+} {
+  const raw = err instanceof Error ? err.message : String(err)
+  let httpStatus = 500
+  let geminiCode: number | undefined
+  let geminiStatus: string | undefined
+  let message = raw
+
+  // ApiError from @google/genai serialises the HTTP response body as the
+  // error message string.  Try to pull the structured error out of it.
+  try {
+    const body = JSON.parse(raw) as GeminiErrorBody
+    if (body.error) {
+      geminiCode = body.error.code
+      geminiStatus = body.error.status
+      message = body.error.message ?? raw
+      if (geminiCode) httpStatus = geminiCode
+    }
+  } catch {
+    // message is already set to raw above
+  }
+
+  return { httpStatus, geminiCode, geminiStatus, message, raw }
+}
+
+// ---------------------------------------------------------------------------
 // POST /api/analyze-contract
 // ---------------------------------------------------------------------------
 
@@ -286,41 +332,65 @@ router.post("/analyze-contract", async (req, res) => {
     return
   }
 
+  // ── Stage 0: request body validation ─────────────────────────────────────
   const parsed = AnalyzeContractBody.safeParse(req.body)
   if (!parsed.success) {
+    logger.warn({ issues: parsed.error.flatten() }, "analyze-contract: invalid request body")
     res.status(400).json({ error: "Invalid request body.", details: parsed.error.flatten() })
     return
   }
 
   const { documentText } = parsed.data
 
-  // Log the received text length so it is visible in server logs and proves
-  // the route received extracted document content, not a bare filename.
+  // ── Stage 1: text pre-processing ─────────────────────────────────────────
+  const MAX_SERVER_CHARS = 500_000
+  const truncated = documentText.length > MAX_SERVER_CHARS
+  const safeText = truncated
+    ? documentText.slice(0, MAX_SERVER_CHARS) +
+      "\n\n[Server truncated: document exceeded 500,000 characters]"
+    : documentText
+
+  const promptPrefix = "Analyze the following contract document and return a comprehensive structured analysis report:\n\n"
+  const promptLength = promptPrefix.length + safeText.length
+  const systemInstructionLength = SYSTEM_INSTRUCTION.trim().length
+
   logger.info(
-    { textLength: documentText.length, isLikelyFilename: !documentText.includes(" ") },
-    "analyze-contract: received document text"
+    {
+      documentTextLength: documentText.length,
+      safeTextLength: safeText.length,
+      truncated,
+      promptLength,
+      systemInstructionLength,
+      isLikelyFilename: !documentText.includes(" "),
+    },
+    "analyze-contract [1/4] text pre-processed"
   )
 
-  // Server-side safety cap: gemini-3-flash-preview accepts up to 1M tokens;
-  // 500k characters (~125k tokens) is a conservative hard limit.
-  const MAX_SERVER_CHARS = 500_000
-  const safeText =
-    documentText.length > MAX_SERVER_CHARS
-      ? documentText.slice(0, MAX_SERVER_CHARS) +
-        "\n\n[Server truncated: document exceeded 500,000 characters]"
-      : documentText
+  // ── Stage 2: Gemini call ──────────────────────────────────────────────────
+
+  // Track the current pipeline stage so catch branches can log precisely
+  // where the failure occurred.
+  type PipelineStage = "gemini_call" | "empty_response" | "json_parse"
+  let pipelineStage: PipelineStage = "gemini_call"
+  let rawText: string | null | undefined
 
   try {
-    const response = await ai.models.generateContent({
+    logger.info(
+      {
+        model: "gemini-3-flash-preview",
+        maxOutputTokens: 8192,
+        responseMimeType: "application/json",
+        schemaTopLevelKeys: Object.keys(REPORT_SCHEMA.properties),
+      },
+      "analyze-contract [2/4] sending Gemini request"
+    )
+
+    const geminiResponse = await ai.models.generateContent({
       model: "gemini-3-flash-preview",
       contents: [
         {
           role: "user",
-          parts: [
-            {
-              text: `Analyze the following contract document and return a comprehensive structured analysis report:\n\n${safeText}`,
-            },
-          ],
+          parts: [{ text: `${promptPrefix}${safeText}` }],
         },
       ],
       config: {
@@ -331,16 +401,159 @@ router.post("/analyze-contract", async (req, res) => {
       },
     })
 
-    const rawText = response.text
+    // ── Stage 3: response inspection ─────────────────────────────────────────
+
+    const finishReason = geminiResponse.candidates?.[0]?.finishReason
+    const safetyRatings = geminiResponse.candidates?.[0]?.safetyRatings
+    const usage = geminiResponse.usageMetadata
+
+    logger.info(
+      {
+        finishReason,
+        safetyRatings,
+        promptTokenCount: usage?.promptTokenCount,
+        candidatesTokenCount: usage?.candidatesTokenCount,
+        totalTokenCount: usage?.totalTokenCount,
+      },
+      "analyze-contract [3/4] Gemini response received"
+    )
+
+    pipelineStage = "empty_response"
+    rawText = geminiResponse.text
+
     if (!rawText) {
-      throw new Error("Gemini returned an empty response.")
+      logger.error(
+        {
+          finishReason,
+          safetyRatings,
+          candidateCount: geminiResponse.candidates?.length ?? 0,
+          rawTextType: typeof rawText,
+          rawTextValue: rawText,
+        },
+        "analyze-contract [3/4] EMPTY: Gemini returned null/empty text"
+      )
+      const detail = `finishReason=${finishReason ?? "unknown"}, candidates=${geminiResponse.candidates?.length ?? 0}`
+      throw Object.assign(
+        new Error(`Gemini returned an empty response (${detail})`),
+        { pipelineStage: "empty_response" as const }
+      )
     }
 
+    logger.info(
+      { rawTextLength: rawText.length },
+      "analyze-contract [3/4] raw text received"
+    )
+
+    // Log a truncated preview at debug level so it appears when LOG_LEVEL=debug
+    logger.debug(
+      { rawTextPreview: rawText.slice(0, 500) },
+      "analyze-contract [3/4] raw text preview (first 500 chars)"
+    )
+
+    // ── Stage 4: JSON parse ───────────────────────────────────────────────────
+
+    pipelineStage = "json_parse"
     const report: unknown = JSON.parse(rawText)
+
+    logger.info(
+      { topLevelKeys: Object.keys(report as Record<string, unknown>) },
+      "analyze-contract [4/4] JSON parsed successfully"
+    )
+
     res.json(report)
   } catch (err) {
-    logger.error({ err }, "Gemini contract analysis failed")
-    res.status(500).json({ error: "Contract analysis failed. Please try again." })
+    // ── Catch: per-stage diagnostic handling ─────────────────────────────────
+
+    // Determine which stage actually threw
+    const stage: PipelineStage =
+      (err as { pipelineStage?: PipelineStage }).pipelineStage ?? pipelineStage
+
+    if (stage === "json_parse") {
+      // Gemini returned something but it wasn't valid JSON (or didn't match
+      // the schema).  Log the full raw text so we can inspect what arrived.
+      const parseMsg = err instanceof Error ? err.message : String(err)
+      logger.error(
+        {
+          stage,
+          parseError: parseMsg,
+          rawTextLength: rawText?.length,
+          // Log full raw text at error level so it always appears in logs
+          rawText: rawText ?? "(undefined)",
+        },
+        "analyze-contract FAILED at json_parse"
+      )
+      res.status(500).json({
+        error: "Contract analysis failed — the AI returned a malformed response.",
+        ...(isDev && {
+          detail: {
+            stage,
+            message: parseMsg,
+            rawTextLength: rawText?.length,
+            rawTextPreview: rawText?.slice(0, 1000),
+            promptLength,
+            documentTextLength: documentText.length,
+          },
+        }),
+      })
+      return
+    }
+
+    if (stage === "empty_response") {
+      // rawText was null/undefined/empty after a successful Gemini call
+      const msg = err instanceof Error ? err.message : String(err)
+      logger.error({ stage, message: msg }, "analyze-contract FAILED at empty_response")
+      res.status(500).json({
+        error: "Contract analysis failed — the AI returned an empty response.",
+        ...(isDev && {
+          detail: {
+            stage,
+            message: msg,
+            promptLength,
+            documentTextLength: documentText.length,
+          },
+        }),
+      })
+      return
+    }
+
+    // stage === "gemini_call": HTTP-level or API-level Gemini error
+    const { httpStatus, geminiCode, geminiStatus, message } = parseGeminiApiError(err)
+
+    logger.error(
+      {
+        stage,
+        httpStatus,
+        geminiCode,
+        geminiStatus,
+        message,
+        promptLength,
+        documentTextLength: documentText.length,
+        safeTextLength: safeText.length,
+      },
+      "analyze-contract FAILED at gemini_call"
+    )
+
+    // Surface 429 as a 429 so the client can display a specific message
+    const responseStatus = geminiCode === 429 ? 429 : 500
+    const userFacingError =
+      geminiCode === 429
+        ? "Gemini rate limit reached — please wait a moment and try again."
+        : "Contract analysis failed. Please try again."
+
+    res.status(responseStatus).json({
+      error: userFacingError,
+      ...(isDev && {
+        detail: {
+          stage,
+          message,
+          geminiCode,
+          geminiStatus,
+          promptLength,
+          documentTextLength: documentText.length,
+          safeTextLength: safeText.length,
+        },
+      }),
+    })
   }
 })
 
