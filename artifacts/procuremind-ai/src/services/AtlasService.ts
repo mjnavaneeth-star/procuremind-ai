@@ -13,11 +13,23 @@
  * - On other non-2xx responses throws a plain Error with rich dev diagnostics.
  */
 
-import type { SupplierEvaluationResult } from "@/types/atlas"
+import type { MarketBriefing, SupplierEvaluationResult } from "@/types/atlas"
 import { RateLimitError } from "@/services/GeminiService"
 
 // Re-export so page components only need one import for Atlas error handling.
 export { RateLimitError }
+
+// ---------------------------------------------------------------------------
+// Market briefing request shape
+// ---------------------------------------------------------------------------
+
+export interface MarketBriefingSessionContext {
+  recommendedSupplierName: string
+  overallScore: number
+  savingsVsNextBest: string
+  keyFactors: string[]
+  negotiationLevers: { lever: string; suggestion: string; priority: string }[]
+}
 
 // ---------------------------------------------------------------------------
 // Request / response shape
@@ -182,6 +194,85 @@ class AtlasServiceImpl {
       supplierCount:    result.suppliers?.length,
       termCount:        result.comparisonTerms?.length,
       recommendedId:    result.awardRecommendation?.recommendedSupplierId,
+    })
+
+    return result
+  }
+
+  /**
+   * Calls POST /api/market-briefing and returns a live MarketBriefing.
+   * Accepts an optional sessionContext to tailor the briefing to an active
+   * Atlas sourcing session (recommended supplier, scores, levers).
+   *
+   * Throws `RateLimitError` on HTTP 429.
+   * Throws `Error` for all other failures.
+   */
+  async generateMarketBriefing(
+    category: string,
+    sessionContext?: MarketBriefingSessionContext,
+  ): Promise<MarketBriefing> {
+    const bodyText = JSON.stringify({ category, sessionContext })
+
+    console.info(
+      `[Atlas/AtlasService] generateMarketBriefing — category: ${category}` +
+        ` | hasSessionContext: ${!!sessionContext}`
+    )
+
+    const controller = new AbortController()
+    const timeoutHandle = setTimeout(() => {
+      console.warn("[Atlas/AtlasService] Market briefing request timed out — aborting")
+      controller.abort()
+    }, 60_000)
+
+    let response: Response
+    try {
+      response = await fetch("/api/market-briefing", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: bodyText,
+        signal: controller.signal,
+      })
+    } catch (fetchErr) {
+      clearTimeout(timeoutHandle)
+      if (fetchErr instanceof Error && fetchErr.name === "AbortError") {
+        throw new Error("Market briefing timed out after 60 seconds. Please try again.")
+      }
+      throw fetchErr
+    } finally {
+      clearTimeout(timeoutHandle)
+    }
+
+    if (!response.ok) {
+      let errorBody: { error?: string; retryAfterSeconds?: number } = {}
+      try { errorBody = await response.json() } catch { /* ignore */ }
+
+      console.error("[Atlas/AtlasService] market-briefing server error", {
+        status: response.status,
+        errorBody,
+      })
+
+      if (response.status === 429) {
+        throw new RateLimitError(
+          errorBody.error ?? "Rate limit reached — please wait and try again.",
+          errorBody.retryAfterSeconds ?? null,
+        )
+      }
+
+      throw new Error(errorBody.error ?? `HTTP ${response.status} — market briefing failed.`)
+    }
+
+    let result: MarketBriefing
+    try {
+      result = (await response.json()) as MarketBriefing
+    } catch (parseErr) {
+      const msg = parseErr instanceof Error ? parseErr.message : String(parseErr)
+      throw new Error(`Server returned a successful response but it was not valid JSON: ${msg}`)
+    }
+
+    console.info("[Atlas/AtlasService] generateMarketBriefing succeeded", {
+      category: result.category,
+      trend: result.trend,
+      trendPercent: result.trendPercent,
     })
 
     return result

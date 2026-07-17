@@ -7,6 +7,29 @@
  */
 import * as zod from 'zod';
 
+/**
+ * Generates a live AI market intelligence briefing for a procurement category.
+ * An optional sessionContext enriches the briefing with data from an active
+ * Atlas sourcing session (recommended supplier, scores, negotiation levers).
+ * @summary Generate an AI market briefing for a procurement category
+ */
+export const MarketBriefingBody = zod.object({
+  category: zod.string().min(1, "Category is required"),
+  sessionContext: zod.object({
+    recommendedSupplierName: zod.string(),
+    overallScore: zod.number(),
+    savingsVsNextBest: zod.string(),
+    keyFactors: zod.array(zod.string()),
+    negotiationLevers: zod.array(
+      zod.object({
+        lever: zod.string(),
+        suggestion: zod.string(),
+        priority: zod.string(),
+      })
+    ),
+  }).optional(),
+})
+
 
 /**
  * Sends document text to the Gemini AI model and returns a structured

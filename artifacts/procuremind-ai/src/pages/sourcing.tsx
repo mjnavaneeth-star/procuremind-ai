@@ -43,7 +43,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
 import { extractTextFromFile } from "@/lib/extract-contract-text"
-import { AtlasService, RateLimitError } from "@/services/AtlasService"
+import { AtlasService, MarketBriefingSessionContext, RateLimitError } from "@/services/AtlasService"
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -1079,7 +1079,51 @@ function MarketIntelligenceTab({
   selectedCategory: MarketCategory
   onSelectCategory: (cat: MarketCategory) => void
 }) {
-  const briefing = MOCK_BRIEFINGS[selectedCategory]
+  const [liveBriefing,  setLiveBriefing]  = React.useState<MarketBriefing | null>(null)
+  const [isGenerating,  setIsGenerating]  = React.useState(false)
+  const [genError,      setGenError]      = React.useState<string | null>(null)
+
+  // Clear live briefing when category changes — each category gets its own AI call
+  React.useEffect(() => {
+    setLiveBriefing(null)
+    setGenError(null)
+  }, [selectedCategory])
+
+  const briefing = liveBriefing ?? MOCK_BRIEFINGS[selectedCategory]
+  const isLive   = liveBriefing !== null
+
+  async function handleGenerateBriefing() {
+    setIsGenerating(true)
+    setGenError(null)
+    try {
+      // Build session context from the active evaluation if one exists
+      let sessionContext: MarketBriefingSessionContext | undefined
+      if (evaluation) {
+        const winner = evaluation.suppliers.find(
+          (s) => s.id === evaluation.awardRecommendation.recommendedSupplierId
+        )
+        const winnerLevers = evaluation.negotiationSuggestions
+          .find((ns) => ns.supplierId === evaluation.awardRecommendation.recommendedSupplierId)
+          ?.levers ?? []
+        if (winner) {
+          sessionContext = {
+            recommendedSupplierName: winner.name,
+            overallScore:            winner.overallScore,
+            savingsVsNextBest:       evaluation.awardRecommendation.savingsVsNextBest,
+            keyFactors:              evaluation.awardRecommendation.keyFactors ?? [],
+            negotiationLevers:       winnerLevers,
+          }
+        }
+      }
+      const result = await AtlasService.generateMarketBriefing(selectedCategory, sessionContext)
+      setLiveBriefing(result)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Briefing generation failed. Please try again."
+      setGenError(msg)
+    } finally {
+      setIsGenerating(false)
+    }
+  }
 
   const TrendIcon = briefing.trend === "up" ? TrendingUp
                   : briefing.trend === "down" ? TrendingDown
@@ -1184,8 +1228,15 @@ function MarketIntelligenceTab({
             <CardHeader className="pb-3">
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-primary mb-1">
-                    Market Briefing
+                  <div className="flex items-center gap-2 mb-1">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-primary">
+                      Market Briefing
+                    </div>
+                    {isLive && (
+                      <Badge className="text-[10px] font-bold bg-emerald-500 text-white px-1.5 py-0">
+                        Live
+                      </Badge>
+                    )}
                   </div>
                   <CardTitle className="text-lg font-semibold">{briefing.category}</CardTitle>
                 </div>
@@ -1258,19 +1309,57 @@ function MarketIntelligenceTab({
             </Card>
           ))}
 
-          {/* Generate AI briefing placeholder */}
-          <button className="w-full rounded-xl border-2 border-dashed border-border hover:border-primary/40 hover:bg-muted/30 transition-all p-4 flex items-center gap-3 text-muted-foreground hover:text-foreground group">
-            <div className="w-8 h-8 rounded-lg bg-muted group-hover:bg-primary/10 flex items-center justify-center transition-colors shrink-0">
-              <Sparkles className="w-4 h-4 group-hover:text-primary transition-colors" />
+          {/* Generate AI briefing */}
+          <button
+            onClick={handleGenerateBriefing}
+            disabled={isGenerating}
+            className={cn(
+              "w-full rounded-xl border-2 border-dashed transition-all p-4 flex items-center gap-3 group",
+              isGenerating
+                ? "border-primary/40 bg-primary/5 cursor-wait text-primary"
+                : isLive
+                  ? "border-emerald-500/40 hover:border-emerald-500/70 hover:bg-emerald-500/5 text-muted-foreground hover:text-foreground"
+                  : "border-border hover:border-primary/40 hover:bg-muted/30 text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <div className={cn(
+              "w-8 h-8 rounded-lg flex items-center justify-center transition-colors shrink-0",
+              isGenerating
+                ? "bg-primary/10"
+                : isLive
+                  ? "bg-emerald-500/10 group-hover:bg-emerald-500/20"
+                  : "bg-muted group-hover:bg-primary/10"
+            )}>
+              {isGenerating
+                ? <Loader2 className="w-4 h-4 animate-spin text-primary" />
+                : <Sparkles className={cn("w-4 h-4 transition-colors", isLive ? "text-emerald-600 dark:text-emerald-400" : "group-hover:text-primary")} />
+              }
             </div>
             <div className="text-left">
-              <p className="text-xs font-semibold text-foreground">Generate AI Briefing</p>
+              <p className="text-xs font-semibold text-foreground">
+                {isGenerating ? "Generating briefing…" : isLive ? "Regenerate AI Briefing" : "Generate AI Briefing"}
+              </p>
               <p className="text-[11px] text-muted-foreground">
-                Ask Atlas to deep-dive this category
+                {isGenerating
+                  ? "Atlas is analysing current market conditions"
+                  : isLive
+                    ? "Replace with a fresh AI analysis"
+                    : evaluation
+                      ? "Tailored to your active sourcing session"
+                      : "Ask Atlas to deep-dive this category"
+                }
               </p>
             </div>
-            <ChevronRight className="w-4 h-4 ml-auto shrink-0" />
+            {!isGenerating && <ChevronRight className="w-4 h-4 ml-auto shrink-0" />}
           </button>
+
+          {/* Inline error */}
+          {genError && (
+            <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
+              <p className="text-xs text-destructive leading-relaxed">{genError}</p>
+            </div>
+          )}
         </div>
       </div>
     </div>
