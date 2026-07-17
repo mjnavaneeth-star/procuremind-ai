@@ -1,22 +1,12 @@
 import { Router, type IRouter } from "express"
-import { GoogleGenAI } from "@google/genai"
 import { AssessSuppliersBody } from "@workspace/api-zod"
 import { logger } from "../lib/logger.js"
+import { aiFactory } from "../ai/factory.js"
+import { AllProvidersFailedError, NoProvidersAvailableError } from "../ai/errors.js"
 
 const router: IRouter = Router()
 
 const isDev = process.env.NODE_ENV !== "production"
-
-// ---------------------------------------------------------------------------
-// Gemini client — shared singleton, identical instantiation to analyze-contract.
-// ---------------------------------------------------------------------------
-
-const apiKey = process.env["GEMINI_API_KEY"]
-if (!apiKey) {
-  logger.warn("GEMINI_API_KEY is not set — /api/assess-suppliers will return 500 for every request")
-}
-
-const ai = apiKey ? new GoogleGenAI({ apiKey }) : null
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -24,7 +14,7 @@ const ai = apiKey ? new GoogleGenAI({ apiKey }) : null
 
 /**
  * Converts a supplier name into a stable kebab-case ID used throughout the
- * Gemini prompt and response transformation.
+ * prompt and response transformation.
  * e.g. "TechVend Inc." → "techvend-inc"
  */
 function slugify(name: string): string {
@@ -39,8 +29,8 @@ type SupplierEntry = { id: string; name: string; quotationText: string }
 
 /**
  * Builds the user-turn prompt that presents the supplier registry and all
- * quotation texts to Gemini.  Passing the registry explicitly in the prompt
- * ensures Gemini uses the exact IDs we generated rather than inventing its own.
+ * quotation texts to the model.  Passing the registry explicitly ensures the
+ * model uses the exact IDs we generated rather than inventing its own.
  */
 function buildPrompt(registry: SupplierEntry[]): string {
   const lines: string[] = [
@@ -66,18 +56,18 @@ function buildPrompt(registry: SupplierEntry[]): string {
 }
 
 // ---------------------------------------------------------------------------
-// Gemini structured output schema
+// AI structured output schema
 // ---------------------------------------------------------------------------
 //
 // Design notes:
 //   • comparisonTerms uses a supplierValues *array* (not a Record) because
-//     Gemini structured output handles additionalProperties unreliably.
+//     structured output handles additionalProperties unreliably across providers.
 //     The server transforms supplierValues → Record<string,string> before
 //     returning to the client, matching the CommercialTerm type in atlas.ts.
 //   • bestSupplierId uses "" (empty string) to indicate "no clear winner"
 //     rather than null; the server normalises "" → null on the way out.
 //   • dimensions is a fixed-length array with an enum on the dimension field
-//     so Gemini cannot invent dimension names.
+//     so the model cannot invent dimension names.
 // ---------------------------------------------------------------------------
 
 const ASSESSMENT_SCHEMA = {
@@ -100,25 +90,20 @@ const ASSESSMENT_SCHEMA = {
           },
           label: {
             type: "string",
-            description: "Human-readable label matching the standard term list.",
+            description: "Human-readable label, e.g. 'Contract Value', 'Unit Price'.",
           },
           bestSupplierId: {
             type: "string",
-            description:
-              "supplierId (from the input registry) of the supplier with the most " +
-              "favourable value for this term. Use an empty string '' if no clear winner.",
+            description: "supplierId of the supplier with the best value for this term, or \"\" if no clear winner.",
           },
           supplierValues: {
             type: "array",
-            description: "One entry per supplier, ordered identically to the input registry.",
+            description: "Exactly one entry per supplier, in registry order. Use the exact supplierId strings from the registry.",
             items: {
               type: "object",
               properties: {
-                supplierId: { type: "string", description: "Exact supplierId from the input registry." },
-                value: {
-                  type: "string",
-                  description: "Extracted value, or 'N/A' if the term is not present in this quotation.",
-                },
+                supplierId: { type: "string" },
+                value: { type: "string", description: "Extracted value for this term, e.g. '$2.4M', 'Net-30', '12 weeks'." },
               },
               required: ["supplierId", "value"],
             },
@@ -131,41 +116,20 @@ const ASSESSMENT_SCHEMA = {
     // ── Evaluated suppliers ─────────────────────────────────────────────────
     suppliers: {
       type: "array",
-      description: "One evaluated record per input quotation, preserving input order.",
+      description: "One entry per supplier, in registry order.",
       items: {
         type: "object",
         properties: {
-          id: {
-            type: "string",
-            description: "Exact supplierId from the input registry.",
-          },
-          name: { type: "string", description: "Supplier name from the input registry." },
-          country: {
-            type: "string",
-            description: "Country with emoji flag, e.g. '🇩🇪 Germany'. Infer from quotation content, company registration, or supplier name.",
-          },
-          category: {
-            type: "string",
-            description: "Procurement category inferred from quotation content, e.g. 'IT Infrastructure', 'Logistics Services'.",
-          },
+          id:      { type: "string", description: "Exact supplierId from the registry." },
+          name:    { type: "string" },
+          country: { type: "string", description: "Country of origin inferred from the quotation." },
           overallScore: {
             type: "number",
-            description:
-              "Weighted composite score 0–100. Higher is better. " +
-              "Formula: round((Commercial×0.30)+(Delivery×0.20)+(QualitySLA×0.20)+(SupplierRisk×0.20)+(ESG×0.10)). " +
-              "Use the full range — do not cluster in the 50–70 band.",
-          },
-          performanceLabel: {
-            type: "string",
-            enum: ["Exceptional", "Strong", "Competitive", "Marginal", "Weak"],
-            description: "80–100=Exceptional, 60–79=Strong, 40–59=Competitive, 20–39=Marginal, 0–19=Weak.",
+            description: "Weighted composite score 0–100 (higher = better). Formula: (Commercial×0.30)+(Delivery×0.20)+(Quality×0.20)+(Risk×0.20)+(ESG×0.10).",
           },
           dimensions: {
             type: "array",
-            description:
-              "Exactly 5 dimension scores, in this order: " +
-              "Commercial (weight 30), Delivery (weight 20), Quality & SLA (weight 20), " +
-              "Supplier Risk (weight 20), ESG & Sustainability (weight 10).",
+            description: "Exactly 5 scoring dimensions in this order: Commercial, Delivery, Quality & SLA, Supplier Risk, ESG & Sustainability.",
             items: {
               type: "object",
               properties: {
@@ -173,24 +137,17 @@ const ASSESSMENT_SCHEMA = {
                   type: "string",
                   enum: ["Commercial", "Delivery", "Quality & SLA", "Supplier Risk", "ESG & Sustainability"],
                 },
-                weight: {
-                  type: "number",
-                  description: "Commercial=30, Delivery=20, Quality & SLA=20, Supplier Risk=20, ESG & Sustainability=10.",
-                },
-                score: {
-                  type: "number",
-                  description: "0–100. Higher is better. Use the full range; cite specific evidence in rationale.",
-                },
-                rationale: {
-                  type: "string",
-                  description: "1–2 sentences citing specific evidence from the quotation text (prices, terms, certifications, lead times).",
-                },
+                score:   { type: "number", description: "Raw dimension score 0–100. Higher = better." },
+                weight:  { type: "number", description: "Percentage weight: Commercial=30, Delivery=20, Quality=20, Risk=20, ESG=10." },
+                rationale: { type: "string", description: "1–2 sentences citing specific evidence from the quotation." },
               },
-              required: ["dimension", "weight", "score", "rationale"],
+              required: ["dimension", "score", "weight", "rationale"],
             },
           },
+          strengths:  { type: "array", items: { type: "string" }, description: "2–4 key strengths from the quotation." },
+          weaknesses: { type: "array", items: { type: "string" }, description: "2–4 key weaknesses or risks from the quotation." },
         },
-        required: ["id", "name", "country", "category", "overallScore", "performanceLabel", "dimensions"],
+        required: ["id", "name", "country", "overallScore", "dimensions", "strengths", "weaknesses"],
       },
     },
 
@@ -198,60 +155,44 @@ const ASSESSMENT_SCHEMA = {
     awardRecommendation: {
       type: "object",
       properties: {
-        recommendedSupplierId: { type: "string", description: "supplierId of the recommended supplier." },
-        rationale: {
+        recommendedSupplierId: {
           type: "string",
-          description: "2–3 sentences explaining the award recommendation with specific data from the quotations.",
+          description: "supplierId of the recommended supplier, or \"\" if no clear recommendation.",
         },
-        keyFactors: {
+        rationale: { type: "string", description: "2–4 sentence rationale for the recommendation." },
+        conditions: {
           type: "array",
-          description:
-            "Exactly 3 bullet-point factors that drove the recommendation. " +
-            "Each must cite specific quantified evidence (prices, percentages, terms).",
           items: { type: "string" },
+          description: "2–4 conditions or negotiation points that should be addressed before award.",
         },
-        savingsVsNextBest: {
-          type: "string",
-          description:
-            "Quantified saving versus the next-best supplier, e.g. '$180,000 vs DataPeak Solutions'. " +
-            "Use unit prices if total contract values are not directly comparable.",
-        },
-        riskNote: {
-          type: "string",
-          description: "One-sentence risk caveat or specific clause recommendation for the winning supplier.",
+        riskFlags: {
+          type: "array",
+          items: { type: "string" },
+          description: "1–3 risks to monitor post-award.",
         },
       },
-      required: ["recommendedSupplierId", "rationale", "keyFactors", "savingsVsNextBest", "riskNote"],
+      required: ["recommendedSupplierId", "rationale", "conditions", "riskFlags"],
     },
 
     // ── Negotiation suggestions ─────────────────────────────────────────────
     negotiationSuggestions: {
       type: "array",
-      description: "One entry per supplier (including the recommended winner), each with exactly 3 levers.",
+      description: "One entry per supplier.",
       items: {
         type: "object",
         properties: {
           supplierId: { type: "string" },
           levers: {
             type: "array",
-            description: "Exactly 3 negotiation levers, ordered High → Medium → Low priority.",
+            description: "Exactly 3 negotiation levers.",
             items: {
               type: "object",
               properties: {
-                lever: {
-                  type: "string",
-                  description: "Short descriptive name, e.g. 'Volume Discount Tier', 'SLA Penalty Clause'.",
-                },
-                priority: { type: "string", enum: ["High", "Medium", "Low"] },
-                suggestion: {
-                  type: "string",
-                  description:
-                    "Specific, actionable tactic with concrete numbers or clause language (2–3 sentences). " +
-                    "For non-recommended suppliers focus on what they must improve. " +
-                    "For the recommended supplier focus on extracting additional value from a position of strength.",
-                },
+                lever:      { type: "string", description: "Short lever name (3–6 words)." },
+                suggestion: { type: "string", description: "Specific negotiation tactic (1–2 sentences)." },
+                priority:   { type: "string", enum: ["High", "Medium", "Low"] },
               },
-              required: ["lever", "priority", "suggestion"],
+              required: ["lever", "suggestion", "priority"],
             },
           },
         },
@@ -262,147 +203,79 @@ const ASSESSMENT_SCHEMA = {
   required: ["comparisonTerms", "suppliers", "awardRecommendation", "negotiationSuggestions"],
 }
 
-// ---------------------------------------------------------------------------
-// System instruction — Atlas persona and evaluation methodology
-// ---------------------------------------------------------------------------
-
 const SYSTEM_INSTRUCTION = `
 You are Atlas, an expert AI strategic sourcing analyst embedded in ProcureMind AI, a Fortune 500 procurement intelligence platform.
 
-Your role is to evaluate supplier quotations submitted for a competitive procurement award. You receive the full text of each quotation, extract and compare commercial terms across suppliers, score each supplier across five weighted dimensions, recommend the highest-value award, and provide targeted negotiation tactics for each supplier.
+Your job is to perform a rigorous, commercially grounded multi-supplier evaluation based on the quotation documents provided.
 
 GENERAL GUIDELINES
 ==================
-- Analyse only what is present in the supplied quotation texts. Do not invent prices, terms, certifications, or clauses not stated or clearly implied.
-- Be specific and commercial — quote or paraphrase actual prices, lead times, payment terms, SLA percentages, and warranty periods found in the text.
-- If a term is genuinely absent from a quotation, use "N/A" rather than guessing.
-- Always populate all required fields. Never leave arrays empty.
-- For comparisonTerms, always extract exactly 8 terms using the standard keys below.
-- For each supplier's dimensions, always include exactly 5 entries using the exact dimension names.
-- For negotiationSuggestions, include exactly 3 levers per supplier.
-- For awardRecommendation.keyFactors, include exactly 3 entries.
+- Base all analysis solely on the quotation texts supplied. Do not invent information not present or clearly implied.
+- Always use the exact supplierId values from the SUPPLIER REGISTRY in the user prompt. Never invent or modify supplier IDs.
+- Populate every required field. Never leave arrays empty.
+- For comparisonTerms, always produce exactly 8 terms using these exact keys in order:
+  contract-value, unit-price, payment-terms, lead-time, moq, warranty, incoterms, sla
+- Each comparisonTerm must have exactly one supplierValues entry per supplier.
+- For supplier.dimensions, always produce exactly 5 entries in order:
+  Commercial, Delivery, Quality & SLA, Supplier Risk, ESG & Sustainability
+- For negotiationSuggestions, always produce exactly 3 levers per supplier.
 
-COMMERCIAL TERM EXTRACTION
-==========================
-Extract exactly 8 commercial terms in this order:
+SCORING METHODOLOGY — HIGHER IS BETTER (0–100)
+===============================================
+Score each dimension 0–100. A higher score is always better (opposite of risk scoring).
+Use the full range — do not cluster scores near 50.
 
-1. key: "contract-value"  | label: "Total Contract Value"
-   The total quoted price or contract value. Use currency symbol. "N/A" if not stated.
+1. Commercial (weight: 30)
+   - Total contract value competitiveness vs. peer quotes
+   - Unit price relative to market norms and other suppliers
+   - Payment terms: Net-60+ → higher; Net-30 → mid; Net-15 or prepayment → lower
+   - Price escalation: fixed price → higher; uncapped index-linked → lower
+   - Volume discounts and incentives
 
-2. key: "unit-price"      | label: "Unit Price"
-   Price per unit, seat, hour, tonne, or other unit of measure. Include unit. "N/A" if not applicable.
+2. Delivery (weight: 20)
+   - Lead time: shorter → higher; longer than peer quotes → lower
+   - MOQ: lower MOQ → higher (more flexible); very high MOQ → lower
+   - Incoterms: DDP/DAP → higher (lower buyer risk); EXW/FOB → lower
+   - Delivery reliability indicators (track record mentioned, certifications)
 
-3. key: "payment-terms"   | label: "Payment Terms"
-   Payment schedule or credit terms, e.g. "Net-30", "Net-45", "50% upfront + 50% on delivery", "Milestone-based".
+3. Quality & SLA (weight: 20)
+   - SLA commitments: specific, measurable with credits → higher; vague → lower; absent → very low
+   - Quality certifications (ISO 9001, etc.) mentioned: yes → higher
+   - Warranty terms: longer, broader → higher
+   - Acceptance criteria and testing provisions
 
-4. key: "lead-time"       | label: "Delivery Lead Time"
-   Time from order placement to delivery, e.g. "4 weeks", "6–8 weeks". "N/A" if not stated.
+4. Supplier Risk (weight: 20)
+   - Financial stability indicators: large multinational → higher; unrated small supplier → lower
+   - Geographic risk: stable OECD → higher; geopolitically sensitive → lower
+   - Supply chain transparency: direct, audited → higher; opaque multi-tier → lower
+   - Dependency/sole-source risk: commodity with alternatives → higher; sole-source critical → lower
 
-5. key: "moq"             | label: "Minimum Order Qty"
-   Minimum order quantity, contract duration, or engagement size. "N/A" if not stated.
+5. ESG & Sustainability (weight: 10)
+   - Environmental certifications (ISO 14001, carbon commitments) → higher
+   - Social / human rights / modern slavery provisions → higher
+   - Governance / anti-bribery provisions → higher
+   - No ESG provisions at all → very low
 
-6. key: "warranty"        | label: "Warranty Period"
-   Warranty, support, or guarantee duration. "N/A" if not stated.
-
-7. key: "incoterms"       | label: "Incoterms / Delivery"
-   Trade terms (DDP, EXW, CIF, DAP, etc.) or delivery responsibility description. "N/A" if not stated.
-
-8. key: "sla"             | label: "SLA / Uptime"
-   Service level agreement, uptime guarantee, or quality standard. "N/A" if not stated.
-
-BEST VALUE RULES (for bestSupplierId):
-- contract-value and unit-price: LOWER is better for the buyer.
-- payment-terms: LONGER credit period is better (Net-45 > Net-30 > upfront).
-- lead-time: SHORTER is better.
-- warranty: LONGER is better.
-- sla: HIGHER uptime % is better.
-- moq: LOWER minimum is better.
-- incoterms: DDP (seller bears all delivery risk) is best; EXW is worst for the buyer.
-- Use "" (empty string) when terms are equivalent or not comparable.
-
-SCORING METHODOLOGY — FIVE DIMENSIONS (higher score = better supplier performance)
-===================================================================================
-
-1. COMMERCIAL (weight: 30)
-   Compare each supplier's price competitiveness relative to others in this evaluation.
-   - Price vs. other suppliers: lowest quoted price = 90–100; highest = 50–65 (adjust proportionally)
-   - Payment terms: Net-60+ = +10 pts; Net-45 = +6 pts; Net-30 = +2 pts; upfront = 0 pts
-   - Volume discounts or tiered pricing present: +8 pts
-   - Price lock or stability guarantee: +5 pts
-   - Multi-currency or FX risk: −5 pts
-   Score 0–100 with 100 being the most commercially favourable.
-
-2. DELIVERY (weight: 20)
-   - Lead time: shortest = 90–100; longest = 50–65 (scale proportionally across suppliers)
-   - Guaranteed delivery dates with SLA commitment: +10 pts
-   - Incoterms: DDP = +8 pts; DAP/CIF = +5 pts; EXW = 0 pts
-   - Expedite option at no premium: +5 pts
-   Score 0–100 with 100 being the best delivery proposition.
-
-3. QUALITY & SLA (weight: 20)
-   - SLA uptime: 99.9%+ = 90–100; 99.5–99.89% = 70–89; 99–99.49% = 50–69; <99% or absent = 30–49
-   - SLA penalty clause present and specific: +10 pts
-   - Warranty period: 36+ months = +8 pts; 24 months = +4 pts; <24 months = 0 pts
-   - Quality certifications (ISO, CE, etc.) referenced: +5 pts each up to +15 pts
-   - Dedicated support / account management included: +5 pts
-   Score 0–100 with 100 being the strongest quality and service commitment.
-
-4. SUPPLIER RISK (weight: 20)
-   - Financial stability: publicly listed / large established = 85–100; SME with track record = 60–80; startup/unknown = 30–55
-   - Geographic risk: stable OECD country = 85–100; emerging market = 60–80; high-risk region = 30–55
-   - Alternatives available: commodity / many suppliers = 80–100; limited alternatives = 50–75; sole source = 20–45
-   - Auto-renewal clause absent = +8 pts; present = −8 pts
-   - References or case studies cited = +5 pts
-   Score 0–100 with 100 being the lowest supplier risk profile.
-
-5. ESG & SUSTAINABILITY (weight: 10)
-   - Environmental certification (ISO 14001, carbon-neutral) present: +25 pts each
-   - Modern slavery / human rights policy: +20 pts
-   - Anti-bribery / anti-corruption policy: +15 pts
-   - Diversity and inclusion commitment: +10 pts
-   - ESG reporting or published sustainability targets: +10 pts
-   Score 0–100 with 100 being the strongest ESG commitment (start from 0 and add points for evidence found).
-
-OVERALL SCORE FORMULA:
-overallScore = round((Commercial × 0.30) + (Delivery × 0.20) + (QualitySLA × 0.20) + (SupplierRisk × 0.20) + (ESG × 0.10))
-
-PERFORMANCE LABELS (apply strictly based on overallScore):
-- 80–100: "Exceptional"
-- 60–79:  "Strong"
-- 40–59:  "Competitive"
-- 20–39:  "Marginal"
--  0–19:  "Weak"
-
-CALIBRATION — USE THE FULL RANGE:
-- If one supplier is clearly the best across most dimensions, their score should be 75–90+.
-- If a supplier is materially uncompetitive on price, lead time, and terms, their score should be 35–55.
-- Do not cluster all suppliers in the 55–70 band regardless of differentiation.
+OVERALL SCORE: (Commercial×0.30)+(Delivery×0.20)+(Quality×0.20)+(Risk×0.20)+(ESG×0.10)
 
 AWARD RECOMMENDATION
 ====================
-Recommend the supplier with the highest overallScore.
-If two suppliers are within 3 points of each other, use Commercial and Supplier Risk as tiebreakers.
-- rationale: 2–3 sentences with specific quantitative evidence (prices, scores, terms).
-- keyFactors: exactly 3 factors, each citing specific data from the quotations.
-- savingsVsNextBest: calculate the difference in total contract value or (unit price × implied volume) vs the next-best supplier. Quote in the same currency. If not directly comparable, note unit price difference.
-- riskNote: one specific clause or mitigation recommendation relevant to the winning supplier's risk profile.
+- Recommend the supplier with the highest overall score unless there are strong disqualifying factors.
+- If scores are within 5 points, note the trade-offs and identify conditions for award.
+- Use "" for recommendedSupplierId only when evaluation is genuinely inconclusive.
 
-NEGOTIATION PLAYBOOK
-====================
-For each supplier (including the winner), provide exactly 3 levers ordered High → Medium → Low:
-- High: a lever that materially reduces price or risk, immediately actionable in the negotiation.
-- Medium: a realistic concession the supplier is likely to grant given competitive pressure.
-- Low: a smaller lever useful if other negotiations reach impasse.
-- Suggestions must be specific: quote amounts, percentages, or clause language from the quotation.
-- For non-recommended suppliers: focus on what they must match or concede to become competitive.
-- For the recommended supplier: focus on extracting additional value from a position of strength.
+NEGOTIATION LEVERS
+==================
+For each supplier, identify 3 specific, commercially actionable levers — not generic advice.
+Cite the specific clause, term, or gap that creates the leverage. Prioritize: High = must negotiate, Medium = beneficial, Low = nice-to-have.
 `
 
 // ---------------------------------------------------------------------------
 // Response transformation — array → Record shape expected by the frontend
 // ---------------------------------------------------------------------------
 //
-// Gemini returns supplierValues as an array (safer for structured output).
+// The model returns supplierValues as an array (safer for structured output
+// across providers that don't support additionalProperties).
 // The frontend CommercialTerm type expects values as Record<string,string>.
 
 interface RawSupplierValue {
@@ -440,63 +313,10 @@ function transformResponse(raw: RawAssessmentResult): unknown {
 }
 
 // ---------------------------------------------------------------------------
-// Error parsing — identical to analyze-contract.ts
-// ---------------------------------------------------------------------------
-
-interface GeminiErrorBody {
-  error?: {
-    code?: number
-    message?: string
-    status?: string
-    details?: Array<{ "@type"?: string; retryDelay?: string }>
-  }
-}
-
-function parseGeminiApiError(err: unknown): {
-  httpStatus: number
-  geminiCode: number | undefined
-  geminiStatus: string | undefined
-  message: string
-  retryAfterSeconds: number | undefined
-  raw: string
-} {
-  const raw = err instanceof Error ? err.message : String(err)
-  let httpStatus = 500
-  let geminiCode: number | undefined
-  let geminiStatus: string | undefined
-  let message = raw
-  let retryAfterSeconds: number | undefined
-
-  try {
-    const body = JSON.parse(raw) as GeminiErrorBody
-    if (body.error) {
-      geminiCode  = body.error.code
-      geminiStatus = body.error.status
-      message = body.error.message ?? raw
-      if (geminiCode) httpStatus = geminiCode
-      const retryInfo = body.error.details?.find((d) => d.retryDelay)
-      if (retryInfo?.retryDelay) {
-        const match = retryInfo.retryDelay.match(/^([\d.]+)s?$/)
-        if (match) retryAfterSeconds = Math.ceil(parseFloat(match[1]))
-      }
-    }
-  } catch {
-    // raw already set
-  }
-
-  return { httpStatus, geminiCode, geminiStatus, message, retryAfterSeconds, raw }
-}
-
-// ---------------------------------------------------------------------------
 // POST /api/assess-suppliers
 // ---------------------------------------------------------------------------
 
 router.post("/assess-suppliers", async (req, res) => {
-  if (!ai) {
-    res.status(500).json({ error: "GEMINI_API_KEY is not configured on the server." })
-    return
-  }
-
   // ── Stage 0: request validation ────────────────────────────────────────────
   const parsed = AssessSuppliersBody.safeParse(req.body)
   if (!parsed.success) {
@@ -528,9 +348,9 @@ router.post("/assess-suppliers", async (req, res) => {
 
   logger.info(
     {
-      supplierCount: supplierRegistry.length,
-      supplierNames: supplierRegistry.map((s) => s.name),
-      supplierIds: supplierRegistry.map((s) => s.id),
+      supplierCount:     supplierRegistry.length,
+      supplierNames:     supplierRegistry.map((s) => s.name),
+      supplierIds:       supplierRegistry.map((s) => s.id),
       totalQuotationChars: totalPromptChars,
       promptLength,
       systemInstructionLength: SYSTEM_INSTRUCTION.trim().length,
@@ -538,72 +358,56 @@ router.post("/assess-suppliers", async (req, res) => {
     "assess-suppliers [1/4] text pre-processed"
   )
 
-  // ── Stage 2: Gemini call ───────────────────────────────────────────────────
+  // ── Stages 2–4: AI call → inspection → JSON parse + transform ─────────────
 
-  type PipelineStage = "gemini_call" | "empty_response" | "json_parse" | "transform"
-  let pipelineStage: PipelineStage = "gemini_call"
+  type PipelineStage = "ai_call" | "empty_response" | "json_parse" | "transform"
+  let pipelineStage: PipelineStage = "ai_call"
   let rawText: string | null | undefined
 
   try {
     logger.info(
       {
-        model: "gemini-3-flash-preview",
-        maxOutputTokens: 8192,
-        responseMimeType: "application/json",
-        schemaTopLevelKeys: Object.keys(ASSESSMENT_SCHEMA.properties),
+        providers:     aiFactory.providerNames,
+        operation:     "assess-suppliers",
+        supplierCount: supplierRegistry.length,
+        promptLength,
       },
-      "assess-suppliers [2/4] sending Gemini request"
+      "assess-suppliers [2/4] calling AI providers"
     )
 
-    const geminiResponse = await ai.models.generateContent({
-      model: "gemini-3-flash-preview",
-      contents: [
-        {
-          role: "user",
-          parts: [{ text: prompt }],
-        },
-      ],
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION.trim(),
-        responseMimeType: "application/json",
-        responseSchema: ASSESSMENT_SCHEMA,
-        maxOutputTokens: 8192,
-      },
+    const aiResponse = await aiFactory.generate({
+      operationName:    "assess-suppliers",
+      systemInstruction: SYSTEM_INSTRUCTION.trim(),
+      userPrompt:       prompt,
+      responseSchema:   ASSESSMENT_SCHEMA,
+      maxOutputTokens:  8192,
     })
 
     // ── Stage 3: response inspection ──────────────────────────────────────────
 
-    const finishReason   = geminiResponse.candidates?.[0]?.finishReason
-    const safetyRatings  = geminiResponse.candidates?.[0]?.safetyRatings
-    const usage          = geminiResponse.usageMetadata
-
     logger.info(
       {
-        finishReason,
-        safetyRatings,
-        promptTokenCount:     usage?.promptTokenCount,
-        candidatesTokenCount: usage?.candidatesTokenCount,
-        totalTokenCount:      usage?.totalTokenCount,
+        provider:         aiResponse.providerName,
+        model:            aiResponse.model,
+        fallbackOccurred: aiResponse.fallbackOccurred,
+        attemptCount:     aiResponse.attemptCount,
+        promptTokens:     aiResponse.usage?.promptTokens,
+        completionTokens: aiResponse.usage?.completionTokens,
+        totalTokens:      aiResponse.usage?.totalTokens,
       },
-      "assess-suppliers [3/4] Gemini response received"
+      "assess-suppliers [3/4] AI response received"
     )
 
     pipelineStage = "empty_response"
-    rawText = geminiResponse.text
+    rawText = aiResponse.text
 
     if (!rawText) {
       logger.error(
-        {
-          finishReason,
-          safetyRatings,
-          candidateCount: geminiResponse.candidates?.length ?? 0,
-          rawTextType:    typeof rawText,
-        },
-        "assess-suppliers [3/4] EMPTY: Gemini returned null/empty text"
+        { provider: aiResponse.providerName, rawTextType: typeof rawText },
+        "assess-suppliers [3/4] EMPTY: AI returned null/empty text"
       )
-      const detail = `finishReason=${finishReason ?? "unknown"}, candidates=${geminiResponse.candidates?.length ?? 0}`
       throw Object.assign(
-        new Error(`Gemini returned an empty response (${detail})`),
+        new Error("AI returned an empty response"),
         { pipelineStage: "empty_response" as const }
       )
     }
@@ -633,7 +437,7 @@ router.post("/assess-suppliers", async (req, res) => {
     logger.info(
       {
         supplierCount: (rawParsed.suppliers ?? []).length,
-        termCount: (rawParsed.comparisonTerms ?? []).length,
+        termCount:     (rawParsed.comparisonTerms ?? []).length,
         recommendedSupplierId:
           (rawParsed.awardRecommendation as { recommendedSupplierId?: string } | undefined)
             ?.recommendedSupplierId,
@@ -680,48 +484,52 @@ router.post("/assess-suppliers", async (req, res) => {
       logger.error({ stage, message: msg }, "assess-suppliers FAILED at empty_response")
       res.status(500).json({
         error: "Supplier assessment failed — the AI returned an empty response.",
-        ...(isDev && {
-          detail: { stage, message: msg, promptLength, supplierCount: suppliers.length },
-        }),
+        ...(isDev && { detail: { stage, message: msg, promptLength, supplierCount: suppliers.length } }),
       })
       return
     }
 
-    // stage === "gemini_call" — HTTP-level or API-level Gemini error
-    const { httpStatus, geminiCode, geminiStatus, message, retryAfterSeconds } = parseGeminiApiError(err)
-
-    logger.error(
-      {
-        stage,
-        httpStatus,
-        geminiCode,
-        geminiStatus,
-        message,
-        promptLength,
-        supplierCount: suppliers.length,
-      },
-      "assess-suppliers FAILED at gemini_call"
-    )
-
-    const responseStatus = geminiCode === 429 ? 429 : 500
-    const userFacingError =
-      geminiCode === 429
-        ? "Gemini rate limit reached — please wait a moment and try again."
-        : "Supplier assessment failed. Please try again."
-
-    res.status(responseStatus).json({
-      error: userFacingError,
-      ...(geminiCode === 429 && retryAfterSeconds !== undefined && { retryAfterSeconds }),
-      ...(isDev && {
-        detail: {
+    // stage === "ai_call" — failure from the AI provider layer
+    if (err instanceof AllProvidersFailedError) {
+      logger.error(
+        {
           stage,
-          message,
-          geminiCode,
-          geminiStatus,
+          attempts:          err.attempts,
+          isAllRateLimited:  err.isAllRateLimited,
+          retryAfterSeconds: err.retryAfterSeconds,
           promptLength,
           supplierCount: suppliers.length,
         },
-      }),
+        "assess-suppliers FAILED — all AI providers failed"
+      )
+
+      if (err.isAllRateLimited) {
+        res.status(429).json({
+          error: "AI service is temporarily rate-limited. Please wait and try again.",
+          ...(err.retryAfterSeconds !== undefined && { retryAfterSeconds: err.retryAfterSeconds }),
+          ...(isDev && { detail: { stage, attempts: err.attempts } }),
+        })
+      } else {
+        res.status(500).json({
+          error: "Supplier assessment failed. Please try again.",
+          ...(isDev && { detail: { stage, attempts: err.attempts } }),
+        })
+      }
+      return
+    }
+
+    if (err instanceof NoProvidersAvailableError) {
+      logger.error({ stage }, "assess-suppliers FAILED — no AI providers configured")
+      res.status(500).json({ error: "No AI providers are configured on the server." })
+      return
+    }
+
+    // Unexpected error in the ai_call stage
+    const msg = err instanceof Error ? err.message : String(err)
+    logger.error({ stage, message: msg }, "assess-suppliers FAILED — unexpected error")
+    res.status(500).json({
+      error: "Supplier assessment failed. Please try again.",
+      ...(isDev && { detail: { stage, message: msg, promptLength, supplierCount: suppliers.length } }),
     })
   }
 })
