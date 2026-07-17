@@ -1,0 +1,91 @@
+Pulse is functioning well, but before merging into the main branch, perform a final production-quality review and address the remaining issues.
+
+1. Savings KPI (Critical)
+
+The uploaded procurement dataset already contains:
+
+Negotiated_Savings_USD
+Savings_Pct
+
+The Executive KPI currently displays $0 Cost Savings Achieved, which is incorrect.
+
+Investigate the parsing pipeline and KPI calculation to ensure negotiated savings are correctly aggregated and displayed.
+
+Display:
+
+Total Negotiated Savings
+YoY Savings comparison where applicable
+Appropriate formatting (K/M/B)
+
+This KPI must use uploaded data, not defaults.
+
+2. Executive AI Briefing
+
+Improve the AI output so it matches the quality of Lex.
+
+Structure the response as:
+
+Executive Summary
+
+Performance Highlights
+
+Key Risks
+
+Improvement Opportunities
+
+Recommended Executive Actions
+
+Expected Business Impact
+
+AI should interpret KPI trends rather than calculate metrics.
+
+3. Procurement Health Score
+
+Add an executive Procurement Health Score (0–100).
+
+Base the score on deterministic metrics including:
+
+Contract Compliance
+Maverick Spend
+Procurement Cycle Time
+Savings Performance
+Spend Control
+
+Display the score prominently with a short explanation.
+
+4. Column Detection UX
+
+After successful upload:
+
+Collapse or hide Column Detection by default.
+Allow users to expand it if required.
+Keep it available for troubleshooting.
+5. KPI & UI Polish
+
+Improve executive presentation:
+
+Format all currency consistently
+Improve number formatting (K/M/B)
+Ensure all KPI cards have consistent spacing
+Improve chart titles where appropriate
+Maintain the existing ProcureMind AI design language
+6. Recommendations
+
+Review deterministic recommendations for realism.
+
+Ensure recommendations are based on uploaded metrics rather than fixed thresholds where possible.
+
+7. Validation
+
+Before completion verify:
+
+Savings KPI is populated correctly.
+All KPIs match uploaded data.
+YoY calculations are correct.
+AI briefing works.
+PDF Export works.
+Excel Export works.
+Share Report works.
+No TypeScript errors.
+
+Do not redesign the page. This is a polish pass focused on production readiness before merge.

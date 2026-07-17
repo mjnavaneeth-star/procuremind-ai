@@ -73,3 +73,63 @@ export const AssessSuppliersBody = zod.object({
 })
 
 
+/**
+ * Sends a compact KPI snapshot (totals, category summary, supplier summary)
+ * to the Pulse AI insights endpoint. The AI interprets and narrates the
+ * metrics — it never recalculates values.
+ * @summary Generate AI executive insights for Pulse spend data
+ */
+export const PulseInsightsBody = zod.object({
+  snapshot: zod.object({
+    currentYear: zod.number(),
+    previousYear: zod.number().nullable(),
+    hasYoY: zod.boolean(),
+    totalSpend: zod.object({
+      current: zod.number(),
+      previous: zod.number().nullable(),
+      changePercent: zod.number().nullable(),
+    }),
+    costSavings: zod.object({ current: zod.number() }),
+    cycleTimeDays: zod.object({
+      current: zod.number(),
+      previous: zod.number().nullable(),
+      changePercent: zod.number().nullable(),
+    }),
+    contractCompliance: zod.object({
+      current: zod.number(),
+      previous: zod.number().nullable(),
+      changePercent: zod.number().nullable(),
+    }),
+    maverickSpend: zod.object({
+      current: zod.number(),
+      previous: zod.number().nullable(),
+      changePercent: zod.number().nullable(),
+    }),
+    activeSuppliers: zod.object({ current: zod.number() }),
+    healthScore: zod.number(),
+    topCategories: zod.array(
+      zod.object({
+        name: zod.string(),
+        amount: zod.number(),
+        share: zod.number(),
+      })
+    ),
+    topSuppliers: zod.array(
+      zod.object({
+        name: zod.string(),
+        amount: zod.number(),
+        share: zod.number(),
+        yoyChangePercent: zod.number().nullable(),
+      })
+    ),
+    topRegions: zod.array(
+      zod.object({
+        name: zod.string(),
+        amount: zod.number(),
+        share: zod.number(),
+      })
+    ),
+  }),
+})
+
+
