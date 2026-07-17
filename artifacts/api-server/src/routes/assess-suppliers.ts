@@ -160,18 +160,21 @@ const ASSESSMENT_SCHEMA = {
           description: "supplierId of the recommended supplier, or \"\" if no clear recommendation.",
         },
         rationale: { type: "string", description: "2–4 sentence rationale for the recommendation." },
-        conditions: {
+        keyFactors: {
           type: "array",
           items: { type: "string" },
-          description: "2–4 conditions or negotiation points that should be addressed before award.",
+          description: "Exactly 3 short bullet-point factors (one sentence each) that drove the recommendation — e.g. lowest unit price, strongest SLA, favourable incoterms.",
         },
-        riskFlags: {
-          type: "array",
-          items: { type: "string" },
-          description: "1–3 risks to monitor post-award.",
+        savingsVsNextBest: {
+          type: "string",
+          description: "Human-readable savings vs the next-best supplier, e.g. \"$320,000 vs Apex Industrial Steel\". Use \"N/A\" if not determinable.",
+        },
+        riskNote: {
+          type: "string",
+          description: "One sentence describing the key risk to monitor post-award.",
         },
       },
-      required: ["recommendedSupplierId", "rationale", "conditions", "riskFlags"],
+      required: ["recommendedSupplierId", "rationale", "keyFactors", "savingsVsNextBest", "riskNote"],
     },
 
     // ── Negotiation suggestions ─────────────────────────────────────────────
@@ -263,6 +266,9 @@ AWARD RECOMMENDATION
 - Recommend the supplier with the highest overall score unless there are strong disqualifying factors.
 - If scores are within 5 points, note the trade-offs and identify conditions for award.
 - Use "" for recommendedSupplierId only when evaluation is genuinely inconclusive.
+- keyFactors: exactly 3 short bullet-point sentences that drove the recommendation (commercial, delivery, risk angle).
+- savingsVsNextBest: calculate the total-contract-value difference between the recommended supplier and the next-best and express it as e.g. "$320,000 vs Apex Industrial Steel". If not determinable, use "N/A".
+- riskNote: one sentence on the primary post-award risk to monitor.
 
 NEGOTIATION LEVERS
 ==================

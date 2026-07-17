@@ -660,7 +660,7 @@ function AwardRecommendationCard({
           {recommendation.rationale}
         </p>
         <div className="space-y-2">
-          {recommendation.keyFactors.map((factor, i) => (
+          {(recommendation.keyFactors ?? []).map((factor, i) => (
             <div key={i} className="flex items-start gap-2.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
               <span className="text-sm text-foreground">{factor}</span>
