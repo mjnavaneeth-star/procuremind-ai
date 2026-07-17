@@ -760,138 +760,35 @@ function NegotiationPanel({
 
 type EvalStage = "upload" | "analyzing" | "results" | "rate-limit"
 
-function SupplierEvaluationTab() {
-  const [evalStage,     setEvalStage]     = React.useState<EvalStage>("upload")
-  const [files,         setFiles]         = React.useState<SupplierFile[]>([])
-  const [error,         setError]         = React.useState<string | null>(null)
-  const [isDragging,    setIsDragging]    = React.useState(false)
-  const [evaluation,    setEvaluation]    = React.useState<SupplierEvaluationResult | null>(null)
-  const [analysisError, setAnalysisError] = React.useState<string | null>(null)
-  const [rateLimitErr,  setRateLimitErr]  = React.useState<RateLimitError | null>(null)
-  const [countdown,     setCountdown]     = React.useState(0)
-  const inputRef                          = React.useRef<HTMLInputElement>(null)
+// Props passed down from the shared session in StrategicSourcing
+interface SupplierEvaluationTabProps {
+  evalStage:     EvalStage
+  files:         SupplierFile[]
+  evaluation:    SupplierEvaluationResult | null
+  analysisError: string | null
+  rateLimitErr:  RateLimitError | null
+  countdown:     number
+  error:         string | null
+  isDragging:    boolean
+  inputRef:      React.RefObject<HTMLInputElement | null>
+  onAddFiles:      (fileList: FileList | null) => void
+  onRemoveFile:    (id: string) => void
+  onClearAll:      () => void
+  onStartAnalysis: () => Promise<void>
+  onReset:         () => void
+  onSetIsDragging: (v: boolean) => void
+}
 
-  // Self-rescheduling countdown ticker — identical to Lex's rate-limit pattern
-  React.useEffect(() => {
-    if (countdown <= 0) return
-    const t = setTimeout(() => setCountdown((c) => c - 1), 1000)
-    return () => clearTimeout(t)
-  }, [countdown])
-
-  // ── File handling ──────────────────────────────────────────────────────────
-
-  const addFiles = (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return
-    setError(null)
-
-    const validFiles = Array.from(fileList).filter((f) => {
-      const lower = f.name.toLowerCase()
-      return lower.endsWith(".pdf") || lower.endsWith(".docx")
-    })
-
-    if (validFiles.length === 0) {
-      setError("Unsupported file type. Please upload PDF or DOCX quotation files.")
-      return
-    }
-
-    const newEntries: SupplierFile[] = validFiles.map((f) => ({
-      id:           crypto.randomUUID(),
-      name:         f.name,
-      size:         f.size,
-      type:         f.type,
-      status:       "extracting" as const,
-      supplierName: supplierNameFromFilename(f.name),
-    }))
-
-    setFiles((prev) => [...prev, ...newEntries])
-
-    // Real client-side text extraction — mirrors the Lex upload flow exactly.
-    // pdfjs-dist handles PDF; mammoth handles DOCX. Both run in the browser.
-    validFiles.forEach((file, i) => {
-      const entry = newEntries[i]
-      extractTextFromFile(file)
-        .then((result) => {
-          setFiles((prev) =>
-            prev.map((f) =>
-              f.id === entry.id
-                ? { ...f, status: "ready" as const, quotationText: result.text }
-                : f
-            )
-          )
-        })
-        .catch((err: unknown) => {
-          setFiles((prev) =>
-            prev.map((f) =>
-              f.id === entry.id
-                ? {
-                    ...f,
-                    status: "error" as const,
-                    errorMessage:
-                      err instanceof Error ? err.message : "Could not read document content.",
-                  }
-                : f
-            )
-          )
-        })
-    })
-  }
-
-  const removeFile = (id: string) => {
-    setFiles((prev) => prev.filter((f) => f.id !== id))
-  }
-
-  const clearAll = () => {
-    setFiles([])
-    setError(null)
-    setAnalysisError(null)
-    setRateLimitErr(null)
-    setCountdown(0)
-    if (inputRef.current) inputRef.current.value = ""
-  }
-
+function SupplierEvaluationTab({
+  evalStage, files, evaluation, analysisError, rateLimitErr,
+  countdown, error, isDragging, inputRef,
+  onAddFiles, onRemoveFile, onClearAll, onStartAnalysis, onReset, onSetIsDragging,
+}: SupplierEvaluationTabProps) {
   // ── Stage transitions ──────────────────────────────────────────────────────
 
-  const readyCount = files.filter((f) => f.status === "ready" && f.quotationText).length
-  const extracting = files.some((f) => f.status === "extracting")
+  const readyCount = (files ?? []).filter((f) => f.status === "ready" && f.quotationText).length
+  const extracting = (files ?? []).some((f) => f.status === "extracting")
   const canAnalyze = readyCount >= 1 && !extracting
-
-  const startAnalysis = async () => {
-    const readyFiles = files.filter((f) => f.status === "ready" && f.quotationText)
-    if (readyFiles.length === 0) return
-
-    setAnalysisError(null)
-    setRateLimitErr(null)
-    setCountdown(0)
-    setEvalStage("analyzing")
-
-    try {
-      const result = await AtlasService.assessSuppliers(
-        readyFiles.map((f) => ({
-          name:          f.supplierName,
-          quotationText: f.quotationText!,
-        }))
-      )
-      setEvaluation(result)
-      setEvalStage("results")
-    } catch (err) {
-      if (err instanceof RateLimitError) {
-        setRateLimitErr(err)
-        setCountdown(err.retryAfterSeconds ?? 60)
-        setEvalStage("rate-limit")
-      } else {
-        setAnalysisError(
-          err instanceof Error ? err.message : "Supplier assessment failed. Please try again."
-        )
-        setEvalStage("upload")
-      }
-    }
-  }
-
-  const reset = () => {
-    clearAll()
-    setEvaluation(null)
-    setEvalStage("upload")
-  }
 
   // ── Render ─────────────────────────────────────────────────────────────────
 
@@ -934,17 +831,17 @@ function SupplierEvaluationTab() {
             </div>
 
             <p className="text-lg font-semibold text-foreground mb-1">
-              Gemini Rate Limit Reached
+              AI Rate Limit Reached
             </p>
             <p className="text-sm text-muted-foreground mb-6 max-w-sm">
               {canRetry
                 ? "Ready to retry. Your supplier files are preserved — click below to run the evaluation."
-                : `Atlas is waiting for the Gemini API quota to reset. Retry available in ${countdown} second${countdown !== 1 ? "s" : ""}.`}
+                : `Atlas is waiting for the API quota to reset. Retry available in ${countdown} second${countdown !== 1 ? "s" : ""}.`}
             </p>
 
             <div className="flex gap-3 flex-wrap justify-center">
               <button
-                onClick={() => { void startAnalysis() }}
+                onClick={() => { void onStartAnalysis() }}
                 disabled={!canRetry}
                 className={cn(
                   "px-6 py-3 rounded-xl text-sm font-semibold transition-all flex items-center gap-2",
@@ -957,7 +854,7 @@ function SupplierEvaluationTab() {
                 {canRetry ? "Retry Evaluation" : `Waiting… ${countdown}s`}
               </button>
               <button
-                onClick={reset}
+                onClick={onReset}
                 className="px-6 py-3 rounded-xl text-sm font-semibold text-muted-foreground hover:text-foreground border border-border hover:border-primary/40 transition-all"
               >
                 Start Over
@@ -979,7 +876,7 @@ function SupplierEvaluationTab() {
         {/* Toolbar */}
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <button
-            onClick={reset}
+            onClick={onReset}
             className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors font-medium"
           >
             <RefreshCcw className="w-4 h-4" />
@@ -1039,7 +936,7 @@ function SupplierEvaluationTab() {
             <CardTitle className="text-base font-semibold">Upload Supplier Quotations</CardTitle>
             {files.length > 0 && (
               <button
-                onClick={clearAll}
+                onClick={onClearAll}
                 className="text-xs text-muted-foreground hover:text-foreground transition-colors font-medium"
               >
                 Clear all
@@ -1054,9 +951,9 @@ function SupplierEvaluationTab() {
         <CardContent className="space-y-4">
           {/* Drop zone */}
           <div
-            onDragOver={(e) => { e.preventDefault(); setIsDragging(true) }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={(e) => { e.preventDefault(); setIsDragging(false); addFiles(e.dataTransfer.files) }}
+            onDragOver={(e) => { e.preventDefault(); onSetIsDragging(true) }}
+            onDragLeave={() => onSetIsDragging(false)}
+            onDrop={(e) => { e.preventDefault(); onSetIsDragging(false); onAddFiles(e.dataTransfer.files) }}
             onClick={() => inputRef.current?.click()}
             className={cn(
               "relative rounded-xl border-2 border-dashed transition-all flex flex-col items-center justify-center text-center px-6 py-10 cursor-pointer",
@@ -1071,7 +968,7 @@ function SupplierEvaluationTab() {
               multiple
               accept=".pdf,.docx"
               className="hidden"
-              onChange={(e) => addFiles(e.target.files)}
+              onChange={(e) => onAddFiles(e.target.files)}
             />
             <div className={cn(
               "w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center mb-3 transition-transform",
@@ -1119,7 +1016,7 @@ function SupplierEvaluationTab() {
           {files.length > 0 && (
             <div className="space-y-2">
               {files.map((f) => (
-                <SupplierFileChip key={f.id} file={f} onRemove={removeFile} />
+                <SupplierFileChip key={f.id} file={f} onRemove={onRemoveFile} />
               ))}
             </div>
           )}
@@ -1127,7 +1024,7 @@ function SupplierEvaluationTab() {
           {/* Extract & Compare button */}
           {files.length > 0 && (
             <button
-              onClick={startAnalysis}
+              onClick={() => { void onStartAnalysis() }}
               disabled={!canAnalyze}
               className={cn(
                 "w-full py-4 rounded-xl text-base font-semibold transition-all flex items-center justify-center gap-2",
@@ -1173,8 +1070,15 @@ function SupplierEvaluationTab() {
 // Tab 2: Market Intelligence
 // ─────────────────────────────────────────────────────────────────────────────
 
-function MarketIntelligenceTab() {
-  const [selectedCategory, setSelectedCategory] = React.useState<MarketCategory>("IT Services")
+function MarketIntelligenceTab({
+  evaluation,
+  selectedCategory,
+  onSelectCategory,
+}: {
+  evaluation:       SupplierEvaluationResult | null
+  selectedCategory: MarketCategory
+  onSelectCategory: (cat: MarketCategory) => void
+}) {
   const briefing = MOCK_BRIEFINGS[selectedCategory]
 
   const TrendIcon = briefing.trend === "up" ? TrendingUp
@@ -1194,14 +1098,73 @@ function MarketIntelligenceTab() {
     "Hedge":   "bg-orange-500 text-white",
   }
 
+  const sessionWinner = evaluation
+    ? evaluation.suppliers.find((s) => s.id === evaluation.awardRecommendation.recommendedSupplierId)
+    : null
+
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
+      {/* Active sourcing session context — shown once an evaluation exists */}
+      {evaluation && sessionWinner && (
+        <Card className="border-primary/30 bg-primary/5 shadow-sm">
+          <CardHeader className="pb-3">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-primary" />
+              <CardTitle className="text-sm font-semibold uppercase tracking-wider text-primary">
+                Active Sourcing Session
+              </CardTitle>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1">
+                  Recommended Supplier
+                </p>
+                <p className="text-sm font-semibold">{sessionWinner.name}</p>
+                <p className="text-xs text-muted-foreground">{sessionWinner.country}</p>
+              </div>
+              <div>
+                <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1">
+                  Overall Score
+                </p>
+                <p className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                  {sessionWinner.overallScore}/100
+                </p>
+                <p className="text-xs text-muted-foreground">{sessionWinner.performanceLabel}</p>
+              </div>
+              <div>
+                <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1">
+                  Savings vs Next-Best
+                </p>
+                <p className="text-sm font-semibold">
+                  {evaluation.awardRecommendation.savingsVsNextBest ?? "N/A"}
+                </p>
+              </div>
+            </div>
+            {(evaluation.awardRecommendation.keyFactors ?? []).length > 0 && (
+              <div className="border-t pt-3 space-y-1.5">
+                {(evaluation.awardRecommendation.keyFactors ?? []).map((factor, i) => (
+                  <div key={i} className="flex items-start gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-primary shrink-0 mt-0.5" />
+                    <p className="text-xs text-muted-foreground leading-relaxed">{factor}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p className="text-xs text-muted-foreground italic border-t pt-2">
+              Select a market category below to check conditions relevant to your sourcing.
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Category picker */}
       <div className="flex gap-2 flex-wrap">
         {MARKET_CATEGORIES.map((cat) => (
           <button
             key={cat}
-            onClick={() => setSelectedCategory(cat)}
+            onClick={() => onSelectCategory(cat)}
             className={cn(
               "px-4 py-2 rounded-full text-sm font-medium transition-all border",
               cat === selectedCategory
@@ -1318,13 +1281,212 @@ function MarketIntelligenceTab() {
 // Tab 3: Savings Opportunities
 // ─────────────────────────────────────────────────────────────────────────────
 
-function SavingsOpportunitiesTab() {
-  const totalSavings = MOCK_SAVINGS.reduce((sum, o) => sum + o.estimatedSavingM, 0)
+/** Parses a savings string like "$300,000", "$1.2M", "$180K" into $M value. */
+function parseSavingsDollarsM(raw: string): number {
+  const m = raw.match(/\$?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([KkMm])?/)
+  if (!m) return 0.1
+  const n = parseFloat(m[1].replace(/,/g, ""))
+  const s = (m[2] ?? "").toLowerCase()
+  if (s === "m") return n
+  if (s === "k") return n / 1000
+  return n / 1_000_000
+}
+
+/**
+ * Derives SavingsOpportunity[] from a live SupplierEvaluationResult.
+ * Produces one "award" card from the recommendation saving plus one card per
+ * High-priority negotiation lever, so the Savings tab reflects the actual
+ * quotations that were evaluated rather than static platform-wide examples.
+ */
+function deriveSavingsFromEvaluation(ev: SupplierEvaluationResult): SavingsOpportunity[] {
+  const { suppliers, awardRecommendation, negotiationSuggestions } = ev
+  const winner = suppliers.find((s) => s.id === awardRecommendation.recommendedSupplierId)
+  const baseM  = parseSavingsDollarsM(awardRecommendation.savingsVsNextBest ?? "")
+  const ops: SavingsOpportunity[] = []
+
+  // 1. Award saving card
+  if (winner) {
+    ops.push({
+      id:               "eval-award",
+      category:         `Award — ${winner.name}`,
+      estimatedSavingM: Math.max(baseM, 0.05),
+      confidencePct:    Math.min(95, winner.overallScore),
+      actionType:       "Rebid",
+      description:
+        `${awardRecommendation.rationale} ` +
+        `Savings vs next-best: ${awardRecommendation.savingsVsNextBest ?? "N/A"}.`,
+      supplierCount: suppliers.length,
+    })
+  }
+
+  // 2. One card per High-priority negotiation lever
+  for (const sg of negotiationSuggestions) {
+    const supplier = suppliers.find((s) => s.id === sg.supplierId)
+    if (!supplier) continue
+    const delta = winner ? Math.max(0, winner.overallScore - supplier.overallScore) : 10
+    for (const lever of sg.levers.filter((l) => l.priority === "High")) {
+      const est = parseFloat(Math.max(0.05, baseM * (delta / 100) * 0.5).toFixed(2))
+      ops.push({
+        id:               `eval-${supplier.id}-${lever.lever.replace(/\s+/g, "-").toLowerCase().slice(0, 24)}`,
+        category:         lever.lever,
+        estimatedSavingM: est,
+        confidencePct:    82,
+        actionType:       "Renegotiate",
+        description:      `${supplier.name}: ${lever.suggestion}`,
+        supplierCount:    1,
+      })
+    }
+  }
+
+  return ops
+}
+
+function SavingsOpportunitiesTab({ evaluation }: { evaluation: SupplierEvaluationResult | null }) {
+  // ── Live evaluation path ──────────────────────────────────────────────────
+  if (evaluation) {
+    const opportunities  = deriveSavingsFromEvaluation(evaluation)
+    const totalSavings   = opportunities.reduce((sum, o) => sum + o.estimatedSavingM, 0)
+    const highPriActions = evaluation.negotiationSuggestions
+      .flatMap((s) => s.levers)
+      .filter((l) => l.priority === "High").length
+
+    return (
+      <div className="space-y-6 animate-in fade-in duration-500">
+        {/* Session KPI strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <Card className="bg-primary/5 border-primary/20 shadow-sm relative overflow-hidden">
+            <div className="absolute top-0 right-0 w-20 h-20 bg-primary/10 rounded-full blur-2xl -mr-8 -mt-8" />
+            <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
+              <CardTitle className="text-sm font-medium text-primary">Identified Savings</CardTitle>
+              <Zap className="w-4 h-4 text-primary" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold text-primary tracking-tight">
+                ${totalSavings.toFixed(1)}M
+              </div>
+              <p className="text-xs text-primary/70 mt-1 font-medium">
+                Across {opportunities.length} actions · from live evaluation
+              </p>
+            </CardContent>
+          </Card>
+
+          <Card className="shadow-sm">
+            <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
+              <CardTitle className="text-sm font-medium text-muted-foreground">Suppliers Evaluated</CardTitle>
+              <Building2 className="w-4 h-4 text-primary" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold tracking-tight">{evaluation.suppliers.length}</div>
+              <p className="text-xs text-muted-foreground mt-1 font-medium truncate">
+                {evaluation.suppliers.map((s) => s.name).join(" · ")}
+              </p>
+            </CardContent>
+          </Card>
+
+          <Card className="shadow-sm">
+            <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
+              <CardTitle className="text-sm font-medium text-muted-foreground">High-Priority Actions</CardTitle>
+              <AlertTriangle className="w-4 h-4 text-amber-500" />
+            </CardHeader>
+            <CardContent>
+              <div className="text-2xl font-bold tracking-tight">{highPriActions}</div>
+              <p className="text-xs text-muted-foreground mt-1 font-medium">
+                Must-action negotiation levers
+              </p>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Derived opportunity cards */}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {opportunities.map((opp) => {
+            const confidenceColor =
+              opp.confidencePct >= 80 ? "text-emerald-600 dark:text-emerald-400"
+              : opp.confidencePct >= 65 ? "text-amber-600 dark:text-amber-400"
+              : "text-orange-600 dark:text-orange-400"
+            const confidenceBar =
+              opp.confidencePct >= 80 ? "bg-emerald-500"
+              : opp.confidencePct >= 65 ? "bg-amber-500"
+              : "bg-orange-500"
+
+            return (
+              <Card
+                key={opp.id}
+                className="shadow-sm hover:border-primary/30 hover:shadow-md transition-all cursor-default"
+              >
+                <CardHeader className="pb-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <CardTitle className="text-sm font-semibold leading-snug">{opp.category}</CardTitle>
+                    <Badge
+                      variant="outline"
+                      className={cn("text-[10px] font-bold shrink-0", getActionTypeBadge(opp.actionType))}
+                    >
+                      {opp.actionType}
+                    </Badge>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="flex items-end gap-1">
+                    <span className="text-3xl font-bold tracking-tight text-foreground">
+                      ${opp.estimatedSavingM.toFixed(1)}M
+                    </span>
+                    <span className="text-sm text-muted-foreground mb-1 font-medium">indicative saving</span>
+                  </div>
+
+                  <p className="text-xs text-muted-foreground leading-relaxed">{opp.description}</p>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-muted-foreground font-medium">Confidence</span>
+                      <span className={cn("font-bold tabular-nums", confidenceColor)}>
+                        {opp.confidencePct}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                      <div
+                        className={cn("h-full rounded-full transition-all duration-700", confidenceBar)}
+                        style={{ width: `${opp.confidencePct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                    <Building2 className="w-3 h-3" />
+                    {opp.supplierCount} supplier{opp.supplierCount !== 1 ? "s" : ""} affected
+                  </div>
+                </CardContent>
+              </Card>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
+
+  // ── No evaluation yet — show platform pipeline with CTA ───────────────────
+  const totalSavings   = MOCK_SAVINGS.reduce((sum, o) => sum + o.estimatedSavingM, 0)
   const highConfidence = MOCK_SAVINGS.filter((o) => o.confidencePct >= 80).length
   const requireAction  = MOCK_SAVINGS.filter((o) => o.confidencePct < 70).length
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
+      {/* CTA banner */}
+      <Card className="border-dashed border-primary/30 bg-muted/20 shadow-none">
+        <CardContent className="p-5 flex items-center gap-4">
+          <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0">
+            <Sparkles className="w-5 h-5 text-primary" />
+          </div>
+          <div>
+            <p className="text-sm font-semibold text-foreground">
+              Unlock session-specific savings analysis
+            </p>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Complete a supplier evaluation to replace this pipeline with insights derived from your actual quotations.
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+
       {/* KPI strip */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Card className="bg-primary/5 border-primary/20 shadow-sm relative overflow-hidden">
@@ -1446,46 +1608,214 @@ function SavingsOpportunitiesTab() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function StrategicSourcing() {
+  // ── Shared session state — persists across all three tab switches ──────────
+  const [evalStage,     setEvalStage]     = React.useState<EvalStage>("upload")
+  const [files,         setFiles]         = React.useState<SupplierFile[]>([])
+  const [evaluation,    setEvaluation]    = React.useState<SupplierEvaluationResult | null>(null)
+  const [analysisError, setAnalysisError] = React.useState<string | null>(null)
+  const [rateLimitErr,  setRateLimitErr]  = React.useState<RateLimitError | null>(null)
+  const [countdown,     setCountdown]     = React.useState(0)
+  const [error,         setError]         = React.useState<string | null>(null)
+  const [isDragging,    setIsDragging]    = React.useState(false)
+  const inputRef = React.useRef<HTMLInputElement>(null)
+
+  // Market Intelligence category — preserved when switching away and back
+  const [selectedCategory, setSelectedCategory] = React.useState<MarketCategory>("IT Services")
+
+  // Countdown ticker for rate-limit screen
+  React.useEffect(() => {
+    if (countdown <= 0) return
+    const t = setTimeout(() => setCountdown((c) => c - 1), 1000)
+    return () => clearTimeout(t)
+  }, [countdown])
+
+  // ── File handling ──────────────────────────────────────────────────────────
+
+  const addFiles = React.useCallback((fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return
+    setError(null)
+
+    const validFiles = Array.from(fileList).filter((f) => {
+      const lower = f.name.toLowerCase()
+      return lower.endsWith(".pdf") || lower.endsWith(".docx")
+    })
+
+    if (validFiles.length === 0) {
+      setError("Unsupported file type. Please upload PDF or DOCX quotation files.")
+      return
+    }
+
+    const newEntries: SupplierFile[] = validFiles.map((f) => ({
+      id:           crypto.randomUUID(),
+      name:         f.name,
+      size:         f.size,
+      type:         f.type,
+      status:       "extracting" as const,
+      supplierName: supplierNameFromFilename(f.name),
+    }))
+
+    setFiles((prev) => [...prev, ...newEntries])
+
+    validFiles.forEach((file, i) => {
+      const entry = newEntries[i]
+      extractTextFromFile(file)
+        .then((result) => {
+          setFiles((prev) =>
+            prev.map((f) =>
+              f.id === entry.id
+                ? { ...f, status: "ready" as const, quotationText: result.text }
+                : f
+            )
+          )
+        })
+        .catch((err: unknown) => {
+          setFiles((prev) =>
+            prev.map((f) =>
+              f.id === entry.id
+                ? {
+                    ...f,
+                    status: "error" as const,
+                    errorMessage:
+                      err instanceof Error ? err.message : "Could not read document content.",
+                  }
+                : f
+            )
+          )
+        })
+    })
+  }, [])
+
+  const removeFile = React.useCallback((id: string) => {
+    setFiles((prev) => prev.filter((f) => f.id !== id))
+  }, [])
+
+  const clearAll = React.useCallback(() => {
+    setFiles([])
+    setError(null)
+    setAnalysisError(null)
+    setRateLimitErr(null)
+    setCountdown(0)
+    if (inputRef.current) inputRef.current.value = ""
+  }, [])
+
+  // ── Analysis ───────────────────────────────────────────────────────────────
+
+  const startAnalysis = React.useCallback(async () => {
+    const readyFiles = files.filter((f) => f.status === "ready" && f.quotationText)
+    if (readyFiles.length === 0) return
+
+    setAnalysisError(null)
+    setRateLimitErr(null)
+    setCountdown(0)
+    setEvalStage("analyzing")
+
+    try {
+      const result = await AtlasService.assessSuppliers(
+        readyFiles.map((f) => ({
+          name:          f.supplierName,
+          quotationText: f.quotationText!,
+        }))
+      )
+      setEvaluation(result)
+      setEvalStage("results")
+    } catch (err) {
+      if (err instanceof RateLimitError) {
+        setRateLimitErr(err)
+        setCountdown(err.retryAfterSeconds ?? 60)
+        setEvalStage("rate-limit")
+      } else {
+        setAnalysisError(
+          err instanceof Error ? err.message : "Supplier assessment failed. Please try again."
+        )
+        setEvalStage("upload")
+      }
+    }
+  }, [files])
+
+  // reset() intentionally clears the entire session so the user can start fresh
+  const reset = React.useCallback(() => {
+    setFiles([])
+    setError(null)
+    setAnalysisError(null)
+    setRateLimitErr(null)
+    setCountdown(0)
+    setEvaluation(null)
+    setEvalStage("upload")
+    if (inputRef.current) inputRef.current.value = ""
+  }, [])
+
+  const sessionActive = evaluation !== null
+
   return (
     <div className="max-w-7xl mx-auto space-y-8 pb-16 animate-in fade-in duration-700">
-      {/* Module header — mirrors Lex's contracts.tsx header exactly */}
+      {/* Module header */}
       <div className="space-y-1">
         <div className="flex items-center gap-2 text-primary text-sm font-semibold uppercase tracking-wider">
           <MapIcon className="w-4 h-4" />
           Atlas
         </div>
         <h1 className="text-3xl font-semibold tracking-tight text-foreground">
-          Strategic Sourcing Intelligence (Atlas)
+          Strategic Sourcing Intelligence
         </h1>
         <p className="text-muted-foreground text-lg">
           AI-powered supplier evaluation, market intelligence, and savings identification.
         </p>
       </div>
 
-      {/* Three-tab layout */}
+      {/* Three-tab workspace — all tabs share the same evaluation session */}
       <Tabs defaultValue="evaluation" className="space-y-6">
         <TabsList className="h-10">
           <TabsTrigger value="evaluation" className="text-sm font-medium px-5">
             Supplier Evaluation
           </TabsTrigger>
-          <TabsTrigger value="market" className="text-sm font-medium px-5">
+          <TabsTrigger value="market" className="flex items-center gap-2 text-sm font-medium px-5">
             Market Intelligence
+            {sessionActive && (
+              <span className="inline-flex items-center rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-bold text-primary leading-none">
+                Live
+              </span>
+            )}
           </TabsTrigger>
-          <TabsTrigger value="savings" className="text-sm font-medium px-5">
+          <TabsTrigger value="savings" className="flex items-center gap-2 text-sm font-medium px-5">
             Savings Opportunities
+            {sessionActive && (
+              <span className="inline-flex items-center rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-bold text-primary leading-none">
+                Live
+              </span>
+            )}
           </TabsTrigger>
         </TabsList>
 
         <TabsContent value="evaluation" className="mt-0">
-          <SupplierEvaluationTab />
+          <SupplierEvaluationTab
+            evalStage={evalStage}
+            files={files}
+            evaluation={evaluation}
+            analysisError={analysisError}
+            rateLimitErr={rateLimitErr}
+            countdown={countdown}
+            error={error}
+            isDragging={isDragging}
+            inputRef={inputRef}
+            onAddFiles={addFiles}
+            onRemoveFile={removeFile}
+            onClearAll={clearAll}
+            onStartAnalysis={startAnalysis}
+            onReset={reset}
+            onSetIsDragging={setIsDragging}
+          />
         </TabsContent>
 
         <TabsContent value="market" className="mt-0">
-          <MarketIntelligenceTab />
+          <MarketIntelligenceTab
+            evaluation={evaluation}
+            selectedCategory={selectedCategory}
+            onSelectCategory={setSelectedCategory}
+          />
         </TabsContent>
 
         <TabsContent value="savings" className="mt-0">
-          <SavingsOpportunitiesTab />
+          <SavingsOpportunitiesTab evaluation={evaluation} />
         </TabsContent>
       </Tabs>
     </div>
