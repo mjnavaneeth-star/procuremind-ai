@@ -8,6 +8,7 @@ import { Layout } from '@/components/layout';
 import Dashboard from '@/pages/dashboard';
 import ContractIntelligence from '@/pages/contracts';
 import ContractReport from '@/pages/contract-report';
+import StrategicSourcing from '@/pages/sourcing';
 
 const queryClient = new QueryClient();
 
@@ -35,7 +36,7 @@ function Router() {
         <Route path="/" component={Dashboard} />
         <Route path="/contracts" component={ContractIntelligence} />
         <Route path="/contracts/report" component={ContractReport} />
-        <Route path="/sourcing" component={() => <Placeholder title="Strategic Sourcing (Atlas)" />} />
+        <Route path="/sourcing" component={StrategicSourcing} />
         <Route path="/spend" component={() => <Placeholder title="Spend Intelligence (Pulse)" />} />
         <Route path="/copilot" component={() => <Placeholder title="Procurement Copilot (Nova)" />} />
         <Route path="/settings" component={() => <Placeholder title="Platform Settings" />} />
