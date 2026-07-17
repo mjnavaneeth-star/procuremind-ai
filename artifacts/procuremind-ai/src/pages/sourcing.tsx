@@ -7,11 +7,11 @@
  *   2. Market Intelligence  — category-level trend briefings with 30/60/90-day outlook
  *   3. Savings Opportunities — identified savings pipeline ($42.5M across 6 categories)
  *
- * Architecture: purely presentational in this iteration. All evaluation results
- * are seeded mock data that mirrors exactly what the future /api/assess-suppliers
- * and /api/market-briefing routes will return. The upload + "extraction" flow is
- * simulated with client-side timeouts; wiring to real Gemini calls requires only
- * replacing the setTimeout blocks with GeminiService calls.
+ * Architecture: fully wired. The Supplier Evaluation tab uses real client-side
+ * text extraction (pdfjs-dist / mammoth, identical to Lex) and calls the live
+ * /api/assess-suppliers endpoint backed by Gemini structured output.
+ * Market Intelligence and Savings Opportunities use seeded mock data pending
+ * their own API routes (/api/market-briefing etc.).
  *
  * Visual language: identical tokens to Lex (contract-report.tsx) —
  * same color scale, score rings, progress bars, badge classes, card patterns.
@@ -42,6 +42,8 @@ import {
 } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
+import { extractTextFromFile } from "@/lib/extract-contract-text"
+import { AtlasService, RateLimitError } from "@/services/AtlasService"
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -756,21 +758,25 @@ function NegotiationPanel({
 // Tab 1: Supplier Evaluation
 // ─────────────────────────────────────────────────────────────────────────────
 
-type EvalStage = "upload" | "analyzing" | "results"
+type EvalStage = "upload" | "analyzing" | "results" | "rate-limit"
 
 function SupplierEvaluationTab() {
-  const [evalStage,    setEvalStage]    = React.useState<EvalStage>("upload")
-  const [files,        setFiles]        = React.useState<SupplierFile[]>([])
-  const [error,        setError]        = React.useState<string | null>(null)
-  const [isDragging,   setIsDragging]   = React.useState(false)
-  const inputRef                        = React.useRef<HTMLInputElement>(null)
-  // Cleanup map for per-file extraction timeouts
-  const extractTimers                   = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  const [evalStage,     setEvalStage]     = React.useState<EvalStage>("upload")
+  const [files,         setFiles]         = React.useState<SupplierFile[]>([])
+  const [error,         setError]         = React.useState<string | null>(null)
+  const [isDragging,    setIsDragging]    = React.useState(false)
+  const [evaluation,    setEvaluation]    = React.useState<SupplierEvaluationResult | null>(null)
+  const [analysisError, setAnalysisError] = React.useState<string | null>(null)
+  const [rateLimitErr,  setRateLimitErr]  = React.useState<RateLimitError | null>(null)
+  const [countdown,     setCountdown]     = React.useState(0)
+  const inputRef                          = React.useRef<HTMLInputElement>(null)
 
+  // Self-rescheduling countdown ticker — identical to Lex's rate-limit pattern
   React.useEffect(() => {
-    const map = extractTimers.current
-    return () => { map.forEach(clearTimeout) }
-  }, [])
+    if (countdown <= 0) return
+    const t = setTimeout(() => setCountdown((c) => c - 1), 1000)
+    return () => clearTimeout(t)
+  }, [countdown])
 
   // ── File handling ──────────────────────────────────────────────────────────
 
@@ -793,62 +799,181 @@ function SupplierEvaluationTab() {
       name:         f.name,
       size:         f.size,
       type:         f.type,
-      status:       "extracting",
+      status:       "extracting" as const,
       supplierName: supplierNameFromFilename(f.name),
     }))
 
     setFiles((prev) => [...prev, ...newEntries])
 
-    // Simulate per-file extraction with staggered delays (1.2–2.5 s)
-    newEntries.forEach((entry, i) => {
-      const delay = 1200 + i * 400 + Math.random() * 400
-      const tid = setTimeout(() => {
-        setFiles((prev) =>
-          prev.map((f) => (f.id === entry.id ? { ...f, status: "ready" } : f))
-        )
-        extractTimers.current.delete(entry.id)
-      }, delay)
-      extractTimers.current.set(entry.id, tid)
+    // Real client-side text extraction — mirrors the Lex upload flow exactly.
+    // pdfjs-dist handles PDF; mammoth handles DOCX. Both run in the browser.
+    validFiles.forEach((file, i) => {
+      const entry = newEntries[i]
+      extractTextFromFile(file)
+        .then((result) => {
+          setFiles((prev) =>
+            prev.map((f) =>
+              f.id === entry.id
+                ? { ...f, status: "ready" as const, quotationText: result.text }
+                : f
+            )
+          )
+        })
+        .catch((err: unknown) => {
+          setFiles((prev) =>
+            prev.map((f) =>
+              f.id === entry.id
+                ? {
+                    ...f,
+                    status: "error" as const,
+                    errorMessage:
+                      err instanceof Error ? err.message : "Could not read document content.",
+                  }
+                : f
+            )
+          )
+        })
     })
   }
 
   const removeFile = (id: string) => {
-    const tid = extractTimers.current.get(id)
-    if (tid) { clearTimeout(tid); extractTimers.current.delete(id) }
     setFiles((prev) => prev.filter((f) => f.id !== id))
   }
 
   const clearAll = () => {
-    extractTimers.current.forEach(clearTimeout)
-    extractTimers.current.clear()
     setFiles([])
     setError(null)
+    setAnalysisError(null)
+    setRateLimitErr(null)
+    setCountdown(0)
     if (inputRef.current) inputRef.current.value = ""
   }
 
   // ── Stage transitions ──────────────────────────────────────────────────────
 
-  const readyCount    = files.filter((f) => f.status === "ready").length
-  const extracting    = files.some((f) => f.status === "extracting")
-  const canAnalyze    = readyCount >= 1 && !extracting
+  const readyCount = files.filter((f) => f.status === "ready" && f.quotationText).length
+  const extracting = files.some((f) => f.status === "extracting")
+  const canAnalyze = readyCount >= 1 && !extracting
 
-  const startAnalysis = () => {
+  const startAnalysis = async () => {
+    const readyFiles = files.filter((f) => f.status === "ready" && f.quotationText)
+    if (readyFiles.length === 0) return
+
+    setAnalysisError(null)
+    setRateLimitErr(null)
+    setCountdown(0)
     setEvalStage("analyzing")
-    setTimeout(() => setEvalStage("results"), 3200)
+
+    try {
+      const result = await AtlasService.assessSuppliers(
+        readyFiles.map((f) => ({
+          name:          f.supplierName,
+          quotationText: f.quotationText!,
+        }))
+      )
+      setEvaluation(result)
+      setEvalStage("results")
+    } catch (err) {
+      if (err instanceof RateLimitError) {
+        setRateLimitErr(err)
+        setCountdown(err.retryAfterSeconds ?? 60)
+        setEvalStage("rate-limit")
+      } else {
+        setAnalysisError(
+          err instanceof Error ? err.message : "Supplier assessment failed. Please try again."
+        )
+        setEvalStage("upload")
+      }
+    }
   }
 
   const reset = () => {
     clearAll()
+    setEvaluation(null)
     setEvalStage("upload")
   }
 
   // ── Render ─────────────────────────────────────────────────────────────────
 
+  // ── Rate limit screen ─────────────────────────────────────────────────────
+
+  if (evalStage === "rate-limit") {
+    const canRetry = countdown <= 0
+    const totalSeconds = rateLimitErr?.retryAfterSeconds ?? 60
+    const dashLen = 2 * Math.PI * 40
+    const dashOffset = canRetry ? 0 : dashLen * (countdown / totalSeconds)
+
+    return (
+      <div className="max-w-2xl mx-auto pt-16 pb-16 animate-in fade-in duration-500">
+        <Card className="shadow-sm border-amber-500/40">
+          <CardContent className="p-10 flex flex-col items-center text-center">
+            {/* Countdown ring — mirrors Lex's RateLimitScreen ring dimensions */}
+            <div className="relative w-24 h-24 mb-5">
+              <svg width="96" height="96" viewBox="0 0 96 96" className="-rotate-90">
+                <circle cx="48" cy="48" r="40" strokeWidth="6" fill="none" className="stroke-muted" />
+                <circle
+                  cx="48" cy="48" r="40" strokeWidth="6" fill="none"
+                  strokeDasharray={dashLen}
+                  strokeDashoffset={dashOffset}
+                  strokeLinecap="round"
+                  className="stroke-amber-500 transition-all duration-1000 ease-linear"
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                {canRetry ? (
+                  <CheckCircle2 className="w-8 h-8 text-amber-500" />
+                ) : (
+                  <>
+                    <span className="text-2xl font-bold text-amber-500 leading-none tabular-nums">
+                      {countdown}
+                    </span>
+                    <span className="text-[10px] text-muted-foreground font-medium">sec</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <p className="text-lg font-semibold text-foreground mb-1">
+              Gemini Rate Limit Reached
+            </p>
+            <p className="text-sm text-muted-foreground mb-6 max-w-sm">
+              {canRetry
+                ? "Ready to retry. Your supplier files are preserved — click below to run the evaluation."
+                : `Atlas is waiting for the Gemini API quota to reset. Retry available in ${countdown} second${countdown !== 1 ? "s" : ""}.`}
+            </p>
+
+            <div className="flex gap-3 flex-wrap justify-center">
+              <button
+                onClick={() => { void startAnalysis() }}
+                disabled={!canRetry}
+                className={cn(
+                  "px-6 py-3 rounded-xl text-sm font-semibold transition-all flex items-center gap-2",
+                  canRetry
+                    ? "bg-amber-500 text-white hover:bg-amber-600 shadow-md hover:shadow-lg"
+                    : "bg-muted text-muted-foreground cursor-not-allowed"
+                )}
+              >
+                <RefreshCcw className={cn("w-4 h-4", !canRetry && "animate-spin")} />
+                {canRetry ? "Retry Evaluation" : `Waiting… ${countdown}s`}
+              </button>
+              <button
+                onClick={reset}
+                className="px-6 py-3 rounded-xl text-sm font-semibold text-muted-foreground hover:text-foreground border border-border hover:border-primary/40 transition-all"
+              >
+                Start Over
+              </button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
+
   if (evalStage === "analyzing") {
     return <AtlasAnalyzingScreen fileCount={files.length} />
   }
 
-  if (evalStage === "results") {
+  if (evalStage === "results" && evaluation) {
     return (
       <div className="space-y-6 animate-in fade-in slide-in-from-bottom-3 duration-700">
         {/* Toolbar */}
@@ -861,16 +986,16 @@ function SupplierEvaluationTab() {
             New evaluation
           </button>
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <span>{MOCK_EVALUATION.suppliers.length} suppliers evaluated</span>
+            <span>{evaluation.suppliers.length} suppliers evaluated</span>
             <span className="w-1 h-1 rounded-full bg-muted-foreground/40" />
-            <span>{MOCK_EVALUATION.comparisonTerms.length} commercial terms extracted</span>
+            <span>{evaluation.comparisonTerms.length} commercial terms extracted</span>
           </div>
         </div>
 
         {/* Comparison table */}
         <ComparisonTable
-          terms={MOCK_EVALUATION.comparisonTerms}
-          suppliers={MOCK_EVALUATION.suppliers}
+          terms={evaluation.comparisonTerms}
+          suppliers={evaluation.suppliers}
         />
 
         {/* Supplier scorecards */}
@@ -879,11 +1004,11 @@ function SupplierEvaluationTab() {
             Supplier Scorecards
           </h2>
           <div className="flex gap-4 overflow-x-auto pb-2">
-            {MOCK_EVALUATION.suppliers.map((s) => (
+            {evaluation.suppliers.map((s) => (
               <SupplierScorecard
                 key={s.id}
                 supplier={s}
-                isRecommended={s.id === MOCK_EVALUATION.awardRecommendation.recommendedSupplierId}
+                isRecommended={s.id === evaluation.awardRecommendation.recommendedSupplierId}
               />
             ))}
           </div>
@@ -891,14 +1016,14 @@ function SupplierEvaluationTab() {
 
         {/* Award recommendation */}
         <AwardRecommendationCard
-          recommendation={MOCK_EVALUATION.awardRecommendation}
-          suppliers={MOCK_EVALUATION.suppliers}
+          recommendation={evaluation.awardRecommendation}
+          suppliers={evaluation.suppliers}
         />
 
         {/* Negotiation playbook */}
         <NegotiationPanel
-          suggestions={MOCK_EVALUATION.negotiationSuggestions}
-          suppliers={MOCK_EVALUATION.suppliers}
+          suggestions={evaluation.negotiationSuggestions}
+          suppliers={evaluation.suppliers}
         />
       </div>
     )
@@ -971,11 +1096,22 @@ function SupplierEvaluationTab() {
             </button>
           </div>
 
-          {/* Validation error */}
+          {/* File validation error */}
           {error && (
             <div className="flex items-center gap-2 text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-lg px-4 py-3">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               {error}
+            </div>
+          )}
+
+          {/* Analysis error (non-rate-limit failures) */}
+          {analysisError && (
+            <div className="flex items-start gap-3 text-sm bg-destructive/10 border border-destructive/20 rounded-xl px-4 py-4">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-destructive mt-0.5" />
+              <div className="space-y-1 min-w-0">
+                <p className="font-semibold text-destructive">Assessment Failed</p>
+                <p className="text-muted-foreground leading-relaxed break-words">{analysisError}</p>
+              </div>
             </div>
           )}
 

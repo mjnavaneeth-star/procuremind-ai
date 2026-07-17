@@ -31,3 +31,22 @@ export const HealthCheckResponse = zod.object({
 })
 
 
+/**
+ * Submits one or more supplier quotation texts to Atlas for AI-powered
+ * evaluation. Each entry must have a `name` (used as the display label) and
+ * `quotationText` (the full extracted text of the supplier's quotation).
+ * @summary Evaluate and compare supplier quotations with AI
+ */
+export const AssessSuppliersBody = zod.object({
+  suppliers: zod
+    .array(
+      zod.object({
+        name: zod.string().min(1, "Supplier name is required"),
+        quotationText: zod.string().min(1, "Quotation text is required"),
+      })
+    )
+    .min(1, "At least one supplier quotation is required")
+    .max(10, "A maximum of 10 supplier quotations can be evaluated in one request"),
+})
+
+

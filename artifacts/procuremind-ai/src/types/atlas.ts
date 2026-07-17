@@ -29,6 +29,12 @@ export interface SupplierFile {
   errorMessage?: string
   /** Display name derived from filename; used as the supplier label. */
   supplierName: string
+  /**
+   * Full extracted text of the quotation document.
+   * Populated after client-side extraction completes (status === "ready").
+   * Passed to AtlasService.assessSuppliers() when the user triggers evaluation.
+   */
+  quotationText?: string
 }
 
 // ---------------------------------------------------------------------------
